@@ -391,6 +391,7 @@ COBOL              | .cbl, .ccp, .cob, .cobol, .cpy           | *               
 CSS                | .css                                     |                 | /* */
 Dart               | .dart                                    | //              | /* */
 DataWeave          | .dwl                                     | //              | /* */
+Delphi             | .pas, .dpr, .dpk                         | //              | { }, (* *)
 Docker             | Dockerfile, Containerfile, ... (below)   | #               |
 Flex               | .as                                      | //              | /* */
 Golang             | .go                                      | //              | /* */
