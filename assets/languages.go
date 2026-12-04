@@ -80,6 +80,14 @@ var Languages = language.Languages{
 		MultiLineComments: [][]string{{"/*", "*/"}},
 		Extensions:        []string{".dwl"},
 	},
+	// sonar.delphi.file.suffixes (pas,dpr,dpk). Delphi has three comment forms: //, { }
+	// and (* *). A compiler directive such as {$IFDEF DEBUG} is brace-delimited, and
+	// SonarQube counts it as a comment line too, so no special case is needed for it.
+	"Delphi": {
+		LineComments:      []string{"//"},
+		MultiLineComments: [][]string{{"{", "}"}, {"(*", "*)"}},
+		Extensions:        []string{".pas", ".dpr", ".dpk"},
+	},
 	// sonar.docker.file.patterns. Variants such as Dockerfile.prod or Dockerfile-dev have
 	// no suffix of their own; analyzer.getFileExtension maps them onto these names.
 	"Docker": {

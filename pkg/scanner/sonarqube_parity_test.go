@@ -88,6 +88,82 @@ payload]]></ee:set-payload>
   </flow>
 </mule>
 `
+
+	// Delphi and PowerShell were measured on SonarQube Cloud (2026-12-04, default
+	// settings), not on the Server instance the fixtures above came from.
+	parityDelphiUnit = `unit Unit1;
+
+// line comment
+{ brace comment }
+(* paren-star comment *)
+{ multi-line
+  brace comment }
+(* multi-line
+   paren-star comment *)
+
+interface
+
+{$IFNDEF DEBUG}
+uses SysUtils, Classes;
+{$ENDIF}
+
+type
+  TFoo = class
+    procedure Bar; // trailing comment
+  end;
+
+implementation
+
+procedure TFoo.Bar;
+var
+  s: string;
+begin
+  s := 'has { brace'; { trailing }
+  s := s + '(* not a comment *)';
+  WriteLn(s);
+end;
+
+end.
+`
+	parityDelphiProgram = `program Project1;
+
+{$APPTYPE CONSOLE}
+
+uses
+  Unit1 in 'Unit1.pas';
+
+begin
+  // run
+  WriteLn('hi');
+end.
+`
+	parityDelphiPackage = "package Package1;\n\n{$R *.res}\n\nrequires\n  rtl;\n\ncontains\n  Unit1 in 'Unit1.pas';\n\nend.\n"
+
+	parityPowerShell = `#Requires -Version 5.1
+# line comment
+<# block
+   comment #>
+<# one-line block #>
+
+param(
+    [string]$Name = "World"  # trailing
+)
+
+function Get-Greeting {
+    <#
+    .SYNOPSIS
+    Says hello.
+    #>
+    param([string]$n)
+    $text = @"
+Hello $n
+# not a comment
+"@
+    return $text
+}
+
+Write-Output (Get-Greeting $Name)
+`
 )
 
 // parityNotebook builds an nbformat 4 notebook with the given metadata and cells.
@@ -187,6 +263,20 @@ func TestCountsMatchSonarQubeNcloc(t *testing.T) {
 		{"ci4/my_Jenkinsfile", parityJenkins, "Groovy", 3},
 		{"as/Main.as", "// comment\npackage {\n  public class Main {}\n}\n", "Flex", 3},
 		{"vb6/Mod.bas", "Attribute VB_Name = \"Mod\"\nSub Main()\n  MsgBox \"hi\"\nEnd Sub\n", "VB6", 4},
+
+		// Compiler directives such as {$IFNDEF DEBUG} are comment lines to SonarQube.
+		{"delphi/Unit1.pas", parityDelphiUnit, "Delphi", 17},
+		{"delphi/Project1.dpr", parityDelphiProgram, "Delphi", 6},
+		{"delphi/Package1.dpk", parityDelphiPackage, "Delphi", 6},
+		{"case/Upper.PAS", parityDelphiUnit, "Delphi", 17},
+		{"case/Upper.DPR", parityDelphiProgram, "Delphi", 6},
+		{"case/Upper.DPK", parityDelphiPackage, "Delphi", 6},
+		// SonarQube does not count "# not a comment" inside the here-string as code, and
+		// neither does GoLC, which takes it for a comment.
+		{"ps/script.ps1", parityPowerShell, "PowerShell", 11},
+		{"ps/Module.psm1", "# module\nfunction Add-One { param($x) $x + 1 }\nExport-ModuleMember -Function Add-One\n", "PowerShell", 2},
+		{"ps/Module.psd1", "@{\n    # manifest\n    ModuleVersion = '1.0.0'\n    RootModule = 'Module.psm1'\n}\n", "PowerShell", 4},
+		{"case/Upper.PS1", parityPowerShell, "PowerShell", 11},
 	}
 	// SonarQube counts no lines for these, so GoLC must not pick them up at all.
 	ignored := []parityFile{

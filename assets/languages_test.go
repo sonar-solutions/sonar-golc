@@ -59,6 +59,8 @@ func TestLanguagesCoverSonarQubeDefaults(t *testing.T) {
 		"Bicep":             {".bicep"},
 		"Docker":            {"Dockerfile", "dockerfile", ".dockerfile", "Containerfile", "containerfile", ".containerfile"},
 		"IPython Notebooks": {".ipynb"},
+		// Delphi was missing entirely, so a Delphi codebase was reported as zero lines.
+		"Delphi": {".pas", ".dpr", ".dpk"},
 	}
 
 	for lang, extensions := range want {
