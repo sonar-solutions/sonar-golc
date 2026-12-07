@@ -20,6 +20,7 @@ It connects to your DevOps platform, counts one branch per repository, and prese
 ## Table of Contents
 
 - [Quick Start](#quick-start)
+  - [Run the downloaded app](#run-the-downloaded-app)
   - [Run with Docker](#run-with-docker)
 - [Configuration](#configuration)
   - [Required token permissions](#required-token-permissions)
@@ -36,6 +37,11 @@ It connects to your DevOps platform, counts one branch per repository, and prese
 ---
 
 ## Quick Start
+
+Run GoLC from a downloaded release or from the container image. Both open the same
+browser UI.
+
+### Run the downloaded app
 
 Download the latest release from the [Releases page](https://github.com/sonar-solutions/sonar-golc/releases).
 
