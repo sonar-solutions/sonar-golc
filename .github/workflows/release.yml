@@ -96,11 +96,7 @@ jobs:
              [ "$(git log -1 --format=%s origin/main)" = "chore(release): V$VERSION" ]; then
             git reset -q --hard origin/main
           fi
-          sed -i -E \
-            -e "s/^> Current version: \*\*v[0-9.]+\*\*/> Current version: **v$VERSION**/" \
-            -e "s/(for example) \`V[0-9.]+\`/\1 \`V$VERSION\`/" \
-            README.md
-          grep -q "^> Current version: \*\*v$VERSION\*\*" README.md || { echo "::error::README.md has no '> Current version: **v...**' line to update."; exit 1; }
+          sed -i -E "s/(for example) \`V[0-9.]+\`/\1 \`V$VERSION\`/" README.md
           sed -i -E "s/^sonar\.projectVersion=.*/sonar.projectVersion=$VERSION/" sonar-project.properties
           grep -qx "sonar.projectVersion=$VERSION" sonar-project.properties || { echo "::error::sonar-project.properties has no 'sonar.projectVersion=' line to update."; exit 1; }
 
