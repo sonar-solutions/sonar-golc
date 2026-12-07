@@ -733,7 +733,7 @@ func isPortOpen(port int) bool {
 	return true
 }
 
-func ZipDirectory(source string, target string) error {
+func ZipDirectory(source, target string) error {
 	zipFile, err := os.Create(target)
 	if err != nil {
 		return err
