@@ -228,7 +228,14 @@ func GetRepoAzureList(platformConfig map[string]interface{}, exclusionFile strin
 	var err error
 	loggers := utils.SharedLogger()
 
-	ApiURL := platformConfig["Url"].(string) + platformConfig["Organization"].(string)
+	// Join the server URL and collection with exactly one slash, whether or not the
+	// user typed a trailing slash on the Server URL. Without this, a URL like
+	// "https://host.example.com" and collection "DefaultCollection" concatenate into
+	// the bogus host "host.example.comDefaultCollection".
+	ApiURL := strings.TrimRight(platformConfig["Url"].(string), "/")
+	if org := strings.Trim(platformConfig["Organization"].(string), "/"); org != "" {
+		ApiURL += "/" + org
+	}
 
 	loggers.Infof("🔎 Analysis of devops platform objects ...\n")
 
