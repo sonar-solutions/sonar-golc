@@ -1,7 +1,6 @@
 {
     "platforms": {
       "BitBucketSRV": {
-        "Users": "XXXXX",
         "AccessToken": "XXXXX",
         "Organization": "XXXXX",
         "DevOps": "bitbucket_dc",

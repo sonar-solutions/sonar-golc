@@ -114,6 +114,9 @@ type RepoParams struct {
 	PathToScan   string
 	WorkDir      string
 	CloneTimeout time.Duration
+	// BearerToken, when set, is sent as an Authorization header on the clone, and
+	// PathToScan then carries no credentials. Only Bitbucket Data Center uses it.
+	BearerToken string
 }
 
 type logWriter struct {
@@ -277,6 +280,17 @@ func azureCloneURL(platformConfig map[string]interface{}, projectKey, repoSlug s
 		azureCloneHost(platformConfig["Url"].(string)),
 		platformConfig["Organization"].(string),
 		projectKey, "_git", repoSlug)
+}
+
+// bitbucketDCCloneURL returns the HTTP(S) clone URL of a Bitbucket Data Center
+// repository. It carries no credentials: the access token goes in a Bearer header
+// instead (RepoParams.BearerToken). Bearer is the only form every token type accepts
+// on every version: project and repository tokens fail with any username in the
+// URL, new 10.x installs disable Basic authentication, and a token containing "/"
+// breaks a URL that embeds it. hostAndPath is the server URL without its scheme,
+// ending in "/".
+func bitbucketDCCloneURL(protocol, hostAndPath, projectKey, repoSlug string) string {
+	return fmt.Sprintf("%s://%sscm/%s/%s.git", protocol, hostAndPath, projectKey, repoSlug)
 }
 
 func extractDomain(url string) string {
@@ -962,9 +976,10 @@ func analyseBitSRVRepo(project interface{}, DestinationResult string, platformCo
 		Namespace:    "",
 		RepoSlug:     p.RepoSlug,
 		MainBranch:   p.MainBranch,
-		PathToScan:   fmt.Sprintf("%s://%s:%s@%sscm/%s/%s.git", platformConfig["Protocol"].(string), platformConfig["Users"].(string), platformConfig["AccessToken"].(string), trimmedURL, p.ProjectKey, p.RepoSlug),
+		PathToScan:   bitbucketDCCloneURL(platformConfig["Protocol"].(string), trimmedURL, p.ProjectKey, p.RepoSlug),
 		WorkDir:      getWorkDir(platformConfig),
 		CloneTimeout: getCloneTimeout(platformConfig),
+		BearerToken:  platformConfig["AccessToken"].(string),
 	}
 	performRepoAnalysis(params, DestinationResult, spin, results, count, analysisOptions{
 		ExcludeExtensions: excludeExtensions,
@@ -1112,6 +1127,7 @@ func performRepoAnalysis(params RepoParams, DestinationResult string, spin *spin
 		Repopath:          "",
 		WorkDir:           params.WorkDir,
 		CloneTimeout:      params.CloneTimeout,
+		Token:             params.BearerToken,
 	}
 	if opts.ResultAll {
 		golocParams.ByFile = true
