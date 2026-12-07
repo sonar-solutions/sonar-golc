@@ -17,6 +17,24 @@ It connects to your DevOps platform, counts one branch per repository, and prese
 
 ---
 
+## Table of Contents
+
+- [Quick Start](#quick-start)
+  - [Run with Docker](#run-with-docker)
+- [Configuration](#configuration)
+  - [Required token permissions](#required-token-permissions)
+    - [Azure DevOps Server](#azure-devops-server)
+  - [Advanced options](#advanced-options)
+  - [Which branch is counted](#which-branch-is-counted)
+- [Reports](#reports)
+  - [Languages per repository](#languages-per-repository)
+  - [Excluding repositories from the totals](#excluding-repositories-from-the-totals)
+- [Supported Languages](#supported-languages)
+- [Execution Log](#execution-log)
+- [Troubleshooting](#troubleshooting)
+
+---
+
 ## Quick Start
 
 Download the latest release from the [Releases page](https://github.com/sonar-solutions/sonar-golc/releases).
