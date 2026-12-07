@@ -23,8 +23,19 @@ Review and design against that, not against a long-lived application:
 
 ## Release notes
 
-The Release workflow writes each release's notes with `.github/scripts/release_notes.py`. To
-see what it would write without releasing, run `.github/scripts/preview_release_notes.sh`
-(the next release from `origin/main`) or `.github/scripts/preview_release_notes.sh V2.2` (an
-existing release). It uses this checkout's script, so prompt changes can be tried before
-they are merged, and it never pushes or publishes anything.
+The Release workflow publishes each release with GitHub's generated notes. Short notes are
+then written from the PRs merged since the previous tag, reviewed by the maintainer, and
+swapped in with `gh release edit V<version> --notes-file <file>`.
+
+Keep them short, about 60 words: one line per user-visible change, grouped by theme, with
+the PR numbers, and no internal or docs-only changes. For example:
+
+```markdown
+## What's Changed
+
+- **New languages:** Delphi, R, DataWeave, PostgreSQL, Bicep, Containerfiles and Python notebooks (#127, #133)
+- **Bitbucket Data Center:** clones work with every token type (#138)
+- **Fixes:** same-named folders no longer overwrite each other; "View Results" works in Docker (#129, #126)
+
+**Full Changelog**: https://github.com/sonar-solutions/sonar-golc/compare/V2.2...V2.3
+```
