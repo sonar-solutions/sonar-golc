@@ -7,6 +7,7 @@ import (
 	"archive/zip"
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/url"
@@ -312,7 +313,7 @@ func createBackup(sourceDir, pwd string) error {
 	return nil
 }
 
-func ZipDirectory(source string, target string) error {
+func ZipDirectory(source, target string) error {
 	// Création du fichier zip
 	zipFile, err := os.Create(target)
 	if err != nil {
@@ -881,6 +882,22 @@ func exitGolc(code int) {
 	os.Exit(code)
 }
 
+// logGithubListError logs why GitHub repositories could not be listed. An SSO
+// refusal gets its own message, logged last as an error line so the web UI
+// shows it as the reason the analysis failed. The authorization link comes
+// first because it expires after one hour.
+func logGithubListError(log *logrus.Logger, organization string, err error) {
+	var ssoErr *getgithub.SSOAuthorizationError
+	if !errors.As(err, &ssoErr) {
+		log.Errorf(errorMessageRepos, organization, err)
+		return
+	}
+	if ssoErr.AuthorizeURL != "" {
+		log.Infof("🔗 Link to authorize this token for '%s' (valid for one hour): %s", ssoErr.Organization, ssoErr.AuthorizeURL)
+	}
+	log.Errorf("❌ %v", ssoErr)
+}
+
 // Analysis functions for different repository types
 
 // Analysis functions for Bitbucket Cloud
@@ -1422,7 +1439,7 @@ func AnalyseRun(params goloc.Params, reponame string) {
 	gc.Run()
 }
 
-func AnalyseRepo(DestinationResult string, Users string, AccessToken string, DevOps string, Organization string, reponame string) (cpt int) {
+func AnalyseRepo(DestinationResult, Users, AccessToken, DevOps, Organization, reponame string) (cpt int) {
 
 	//pathToScan := fmt.Sprintf("git::https://%s@%s.com/%s/%s", AccessToken, DevOps, Organization, reponame)
 	pathToScan := fmt.Sprintf("https://%s:%s@%s.com/%s/%s", Users, AccessToken, DevOps, Organization, reponame)
@@ -1664,8 +1681,8 @@ func runGolcInProcess(platform string) {
 		// branch. Selection happens inside the platform getter.
 		repositories, err := getgithub.GetRepoGithubList(platformConfig, fileexclusionEX, false)
 		if err != nil {
-			logger.Errorf(errorMessageRepos, platformConfig["Organization"].(string), err)
-			return
+			logGithubListError(logger, platformConfig["Organization"].(string), err)
+			exitGolc(1)
 		}
 
 		if len(repositories) == 0 {
