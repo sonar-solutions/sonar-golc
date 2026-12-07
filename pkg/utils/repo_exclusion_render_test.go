@@ -84,7 +84,8 @@ func TestPartlyExcludedLanguagesAreCountedAndLabelled(t *testing.T) {
 	}
 
 	pdf := newSectionPDF(t)
-	renderLanguageRow(pdf, prepared[0], 0, maxLOC, [][3]int{{0, 0, 0}}, 15, 10, 60, 30, 20, 60, 7)
+	table := languageTable{marginL: 15, colNum: 10, colLang: 60, colLOC: 30, colPct: 20, colBar: 60, rowH: 7, barColors: [][3]int{{0, 0, 0}}}
+	renderLanguageRow(pdf, prepared[0], 0, maxLOC, table)
 	if text := pdfSectionText(t, pdf); !strings.Contains(text, "Go (partly excl.)") {
 		t.Errorf("a partly excluded language should be labelled, got %q", text)
 	}

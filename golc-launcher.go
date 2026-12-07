@@ -1147,6 +1147,7 @@ const htmlTemplate = `<!DOCTYPE html>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>GoLC – Line Counter</title>
+<link rel="icon" type="image/svg+xml" href="/dist/img/favicon.svg">
 <link rel="stylesheet" href="/dist/vendors/fontawesome/css/all.min.css">
 <link rel="stylesheet" href="/dist/css/theme.min.css">
 <style>
@@ -1157,7 +1158,7 @@ const htmlTemplate = `<!DOCTYPE html>
     --glass-border: rgba(255,255,255,0.12);
   }
   body { background: var(--golc-dark); color: #e2e8f0; font-family: 'Segoe UI', sans-serif; min-height: 100vh; }
-  .navbar-brand img { height: 36px; }
+  .navbar-brand img { height: 36px; width: auto; }
   .step-indicator { display:flex; align-items:center; gap:0; margin-bottom:2rem; }
   .step-indicator .step { display:flex; align-items:center; gap:.5rem; padding:.4rem 1rem; border-radius:999px;
     font-size:.85rem; font-weight:600; color:#64748b; background:rgba(255,255,255,.04); border:1px solid rgba(255,255,255,.08); }
@@ -1223,7 +1224,7 @@ const htmlTemplate = `<!DOCTYPE html>
 
 <nav class="navbar navbar-dark px-4 py-2">
   <a class="navbar-brand" href="#">
-    <img src="/dist/img/Logo.png" alt="GoLC">
+    <img src="/dist/img/golc-logo-reversed.svg" alt="GoLC">
   </a>
 </nav>
 

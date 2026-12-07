@@ -511,30 +511,41 @@ func prepareLanguagesForPDF(languages []LanguageData, excluded LanguageExclusion
 	return languages, maxLOC
 }
 
+// languageTable is the geometry of the Language Breakdown table: its left edge, column
+// widths and row height (all in mm), and the colours its bars cycle through.
+type languageTable struct {
+	marginL, colNum, colLang, colLOC, colPct, colBar, rowH float64
+	barColors                                              [][3]int
+}
+
+func (t languageTable) width() float64 {
+	return t.colNum + t.colLang + t.colLOC + t.colPct + t.colBar
+}
+
 // renderLanguageRows draws the per-language table rows, adding a page break with a continuation
-// header when necessary.
+// header when a row would end below pageBottom, the lowest Y the page's content may reach.
 func renderLanguageRows(pdf *gofpdf.Fpdf, languages []LanguageData, maxLOC int, drawColHeaders func(),
-	marginL, pageH, marginB, colNum, colLang, colLOC, colPct, colBar, rowH float64,
-	barColors [][3]int) {
+	table languageTable, pageBottom float64) {
 	for i, lang := range languages {
-		if pdf.GetY()+rowH > pageH-marginB-8 {
+		if pdf.GetY()+table.rowH > pageBottom-8 {
 			pdf.AddPage()
 			pdf.SetFillColor(0, 115, 186)
-			pdf.Rect(marginL, pdf.GetY(), colNum+colLang+colLOC+colPct+colBar, 7, "F")
+			pdf.Rect(table.marginL, pdf.GetY(), table.width(), 7, "F")
 			pdf.SetFont("Helvetica", "B", 9)
 			pdf.SetTextColor(255, 255, 255)
-			pdf.SetX(marginL + 2)
-			pdf.CellFormat(colNum+colLang+colLOC+colPct+colBar-2, 7, "Language Breakdown (continued)", "", 1, "L", false, 0, "")
+			pdf.SetX(table.marginL + 2)
+			pdf.CellFormat(table.width()-2, 7, "Language Breakdown (continued)", "", 1, "L", false, 0, "")
 			pdf.Ln(1)
 			drawColHeaders()
 		}
-		renderLanguageRow(pdf, lang, i, maxLOC, barColors, marginL, colNum, colLang, colLOC, colPct, colBar, rowH)
+		renderLanguageRow(pdf, lang, i, maxLOC, table)
 	}
 }
 
 // renderLanguageRow draws a single language row in the breakdown table.
-func renderLanguageRow(pdf *gofpdf.Fpdf, lang LanguageData, i, maxLOC int, barColors [][3]int,
-	marginL, colNum, colLang, colLOC, colPct, colBar, rowH float64) {
+func renderLanguageRow(pdf *gofpdf.Fpdf, lang LanguageData, i, maxLOC int, table languageTable) {
+	marginL, colNum, colLang, colLOC, colPct, colBar, rowH := table.marginL, table.colNum, table.colLang, table.colLOC, table.colPct, table.colBar, table.rowH
+	barColors := table.barColors
 	rowY := pdf.GetY()
 	if i%2 == 0 {
 		pdf.SetFillColor(255, 255, 255)
@@ -1084,7 +1095,8 @@ func renderGlobalPDF(content globalPDFContent) error {
 	// mojibake. tr converts UTF-8 into the font's encoding before it is drawn.
 	tr := pdf.UnicodeTranslatorFromDescriptor("")
 
-	logoPath := GetLogoPath()
+	// The header band is dark, so it takes the reversed logo.
+	logoPath := GetReversedLogoPath()
 	_, logoErr := os.Stat(logoPath)
 
 	pdf.SetHeaderFunc(func() {
@@ -1218,7 +1230,11 @@ func renderGlobalPDF(content globalPDFContent) error {
 	}
 
 	rowH := 7.0
-	renderLanguageRows(pdf, languages, maxLOC, drawColHeaders, marginL, pageH, marginB, colNum, colLang, colLOC, colPct, colBar, rowH, barColors)
+	table := languageTable{
+		marginL: marginL, colNum: colNum, colLang: colLang, colLOC: colLOC, colPct: colPct, colBar: colBar,
+		rowH: rowH, barColors: barColors,
+	}
+	renderLanguageRows(pdf, languages, maxLOC, drawColHeaders, table, pageH-marginB)
 
 	// ── Top repositories section ─────────────────────────────────────
 	// Shares are computed against the same total the headline figure uses, so the
