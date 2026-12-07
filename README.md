@@ -4,7 +4,10 @@
 
 # GoLC — Go Line Counter
 
-![logo](imgs/Logob.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="imgs/Logob-reversed.png">
+  <img src="imgs/Logob.png" alt="GoLC logo" width="300">
+</picture>
 
 **GoLC** counts physical lines of source code across all programming languages supported by [SonarQube](https://www.sonarsource.com/knowledge/languages/) — without running a full Sonar analysis.
 

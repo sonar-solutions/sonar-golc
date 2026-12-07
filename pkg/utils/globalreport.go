@@ -1084,7 +1084,8 @@ func renderGlobalPDF(content globalPDFContent) error {
 	// mojibake. tr converts UTF-8 into the font's encoding before it is drawn.
 	tr := pdf.UnicodeTranslatorFromDescriptor("")
 
-	logoPath := GetLogoPath()
+	// The header band is dark, so it takes the reversed logo.
+	logoPath := GetReversedLogoPath()
 	_, logoErr := os.Stat(logoPath)
 
 	pdf.SetHeaderFunc(func() {
