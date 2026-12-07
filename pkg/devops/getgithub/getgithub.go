@@ -724,7 +724,8 @@ func GetRepoGithubList(platformConfig map[string]interface{}, exclusionfile stri
 	}
 
 	if err1 != nil {
-		return importantBranches, nil
+		spin.Stop()
+		return importantBranches, err1
 	}
 
 	params := getCommonParams(platformConfig, repositories, exclusionList, spin)
@@ -858,6 +859,9 @@ func fetchAllRepositories(ctx context.Context, client *github.Client, organizati
 	for {
 		repos, resp, err := client.Repositories.ListByOrg(ctx, organization, opt)
 		if err != nil {
+			if ssoErr, ok := asSSOAuthorizationError(err, organization); ok {
+				return nil, ssoErr
+			}
 			loggers.Errorf("❌ Error fetching repositories: %v\n", err)
 			return nil, err
 		}
@@ -900,6 +904,11 @@ func fetchSpecificRepositories(ctx context.Context, client *github.Client, platf
 	for _, name := range names {
 		repos, _, err := client.Repositories.Get(ctx, organization, name)
 		if err != nil {
+			// SSO blocks every repository of the organization, so stop at the first
+			// refusal instead of reporting each requested repository as missing.
+			if ssoErr, ok := asSSOAuthorizationError(err, organization); ok {
+				return nil, ssoErr
+			}
 			loggers.Errorf("❌ Error fetching repository <%s>: %v\n", name, err)
 			continue
 		}

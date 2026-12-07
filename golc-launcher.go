@@ -775,11 +775,13 @@ func runAnalysis(platformKey string) {
 
 	// Local parse state
 	parseState := &AppState{phase: PhaseIdentify}
+	var lastLine string
 
 	// Read using raw chunks split on \r or \n so the spinner's \r-terminated
 	// animation frames don't accumulate into a single "line" and overflow a
 	// bufio.Scanner buffer (default 64 KB → ErrTooLong → pipe closed → SIGPIPE).
 	readLines(outR, func(line string) {
+		lastLine = line
 		ev := parseProgress(line, parseState)
 		appState.mu.Lock()
 		appState.phase = parseState.phase
@@ -806,7 +808,7 @@ func runAnalysis(platformKey string) {
 		appState.mu.Unlock()
 		appState.broadcast(ProgressEvent{
 			Type:    "error",
-			Message: "Analysis failed: " + exitErr.Error(),
+			Message: failureMessage(lastLine, exitErr),
 			Phase:   PhaseError,
 			Pct:     100,
 		})
@@ -820,6 +822,20 @@ func runAnalysis(platformKey string) {
 			Pct:     100,
 		})
 	}
+}
+
+// failureMessage explains a failed analysis. When the last line GoLC printed is
+// an error log line ("[2026-12-07 10:00:00] ERROR ❌ <reason>"), that reason is
+// why GoLC stopped, so it is shown instead of the bare exit status. Anything
+// else printed last (a crash trace, an info line) keeps the exit status, since
+// an earlier, unrelated error line would be misleading.
+func failureMessage(lastLine string, exitErr error) string {
+	_, reason, ok := strings.Cut(stripANSI(lastLine), "] ERROR ")
+	reason = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(reason), "❌"))
+	if !ok || reason == "" {
+		return "Analysis failed: " + exitErr.Error()
+	}
+	return "Analysis failed: " + reason
 }
 
 // ─── HTTP handlers ────────────────────────────────────────────────────────────
@@ -1528,7 +1544,7 @@ const platforms = {
 const TOKEN_PH = '••••••••••••••••••••';
 const basicFields = {
   Github:           [{id:'Users',label:'Username / Login',ph:'your-github-login'},
-                     {id:'AccessToken',label:'Access Token <small class="text-muted">— Classic PAT: <strong>repo</strong> &nbsp;|&nbsp; Fine-grained: <strong>Contents: Read</strong> &amp; <strong>Metadata: Read</strong></small>',ph:TOKEN_PH,secret:true,html:true},
+                     {id:'AccessToken',label:'Access Token:<br><small class="text-muted">Classic PAT: <strong>repo</strong> (Org uses SAML SSO? Authorize it with <strong>Configure SSO</strong>)<br>Fine-grained: <strong>Contents: Read</strong> &amp; <strong>Metadata: Read</strong>; org as resource owner</small>',ph:TOKEN_PH,secret:true,html:true},
                      {id:'Organization',label:'Organization',ph:'your-org'}],
   GithubEnterprise: [{id:'Users',label:'Username / Login',ph:'your-login'},
                      {id:'AccessToken',label:'Access Token <small class="text-muted">— Classic PAT: <strong>repo</strong> &nbsp;|&nbsp; Fine-grained: <strong>Contents: Read</strong> &amp; <strong>Metadata: Read</strong></small>',ph:TOKEN_PH,secret:true,html:true},
