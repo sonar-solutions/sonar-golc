@@ -71,7 +71,7 @@ Each release is also published as a container image for `linux/amd64` and `linux
 docker run --rm -p 8091:8091 -p 8090:8090 ghcr.io/sonar-solutions/sonar-golc:latest
 ```
 
-Open `http://localhost:8091` and continue from step 1 above. Replace `latest` with a release tag (for example `V2.1.2`) to pin a version.
+Open `http://localhost:8091` and continue from step 1 above. Replace `latest` with a release tag (for example `V2.3`) to pin a version.
 
 If a port is already in use on your machine, change the number before the colon. The container can't see which host port you picked for the results dashboard, so tell it with `GOLC_RESULTS_PUBLIC_PORT`, or "View Results" will open the wrong port:
 
