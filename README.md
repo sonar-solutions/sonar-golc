@@ -371,44 +371,6 @@ YAML               | .yaml, .yml                              | #               
 >
 > **`.as` files are reported as Flex**, the only ActionScript language SonarQube has.
 
-### Infrastructure-as-code, detected by content
-
-A Kubernetes manifest, an Ansible playbook and an ordinary settings file are all `.yaml`,
-so the extension alone cannot tell them apart. The difference matters, because a
-stock SonarQube counts infrastructure-as-code but not plain YAML or JSON.
-
-GoLC recognises these from the file's content (or, for GitHub Actions, its path) and
-reports each as its own language, so the breakdown lines up with SonarQube:
-
-Language               | Recognised by
------------------------+--------------------------------------------------------------
-Kubernetes             | top-level `apiVersion:` **and** `kind:`
-CloudFormation         | `AWSTemplateFormatVersion:`, or a resource with `Type: AWS::`
-Ansible                | `hosts:` together with `tasks:`/`roles:`/`become:`
-Azure Pipelines        | `stages:`/`jobs:`/`steps:` together with `pool:`/`trigger:`
-GitHub Actions         | any file under `.github/workflows/`
-Azure Resource Manager | JSON whose `$schema` names a `deploymentTemplate`
-
-Anything unrecognised stays `YAML` or `JSON`.
-
-### Minified JavaScript and CSS are never counted
-
-SonarQube excludes minified files, so they never reach `ncloc`. GoLC applies the same
-test and treats a file as minified when:
-
-- the name ends in `.min.js`, `-min.js`, `.min.css` or `-min.css`; **or**
-- it is a `.js` or `.css` file whose average line length exceeds **200** characters.
-
-The second rule catches a bundle committed under an ordinary name such as `vendor.js`. It
-applies only to `.js` and `.css`. A long-lined `.ts` file is still counted, because
-SonarQube counts it too.
-
-### PHP open and close tags
-
-A line holding only `<?php`, `<?` or `?>` is markup, not code, and is counted in no
-category, matching SonarQube, which leaves such a line out of `ncloc`. A tag sharing a
-line with code (`<?php $a = 1;`) is still a line of code.
-
 ---
 
 ## Execution Log
