@@ -1562,7 +1562,7 @@ const basicFields = {
                      {id:'Organization',label:'Organization',ph:'your-org'},
                      {id:'Url',label:'Server URL',ph:'https://bitbucket.yourcompany.com/'},
                      {id:'Protocol',label:'Protocol',ph:'https'}],
-  Azure:            [{id:'AccessToken',label:'Personal Access Token <small class="text-muted">— requires <strong>Code: Read</strong> &amp; <strong>Project and Team: Read</strong>, created for this organization only (global PATs stop working on 1 Dec 2026)</small>',ph:TOKEN_PH,secret:true,html:true},
+  Azure:            [{id:'AccessToken',label:'Personal Access Token <small class="text-muted">— requires <strong>Code: Read</strong> &amp; <strong>Project and Team: Read</strong>, created for this organization only</small>',ph:TOKEN_PH,secret:true,html:true},
                      {id:'Organization',label:'Organization',ph:'your-org'}],
   AzureServer:      [{id:'AccessToken',label:'Personal Access Token / Password <small class="text-muted">— PAT requires <strong>Code: Read</strong> &amp; <strong>Project and Team: Read</strong></small>',ph:TOKEN_PH,secret:true,html:true},
                      {id:'Users',label:'Username <small class="text-muted">— only for Windows / NTLM authentication, e.g. DOMAIN\\jsmith. Leave empty when using a PAT.</small>',ph:'DOMAIN\\username',html:true},

@@ -129,7 +129,7 @@ A token with only `read_api` cannot clone over HTTPS.
 
 #### Bitbucket Cloud
 
-Bitbucket app passwords were permanently disabled on 9 June 2026. Create an
+Create an
 [API token with scopes](https://support.atlassian.com/bitbucket-cloud/docs/using-api-tokens/),
 choose **Bitbucket** as the app, and select the two scopes above. Enter your Atlassian
 account email in the **Email address** field.
@@ -147,8 +147,7 @@ Use an HTTP access token with **Project: Read** and **Repository: Read** permiss
 #### Azure DevOps
 
 Create the personal access token for your organization only, not for
-**All accessible organizations**. Microsoft retires those global PATs on 1 December 2026;
-after that date they stop working. Azure DevOps Server is not affected.
+**All accessible organizations**.
 
 #### Azure DevOps Server
 
