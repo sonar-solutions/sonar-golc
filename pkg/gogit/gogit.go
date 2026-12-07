@@ -18,7 +18,7 @@ import (
 	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/protocol/packp/capability"
 	"github.com/go-git/go-git/v5/plumbing/transport"
-	//"github.com/go-git/go-git/v5/plumbing/transport/http"
+	githttp "github.com/go-git/go-git/v5/plumbing/transport/http"
 )
 
 // Getrepos shallow-clones a single branch of src into a fresh temp directory under
@@ -33,7 +33,13 @@ import (
 // instead of being swallowed: the previous code logged the error but still returned
 // a valid path with a nil error, so callers treated a failed clone as an
 // empty-but-successful repository.
-func Getrepos(src, branch, token, workDir string, timeout time.Duration) (string, error) {
+//
+// A non-empty bearerToken is sent as "Authorization: Bearer <token>" on every git
+// request, and src should then carry no credentials. Bitbucket Data Center needs
+// this: its project and repository access tokens are rejected with any username in
+// the URL, and new 10.x installs reject Basic authentication altogether. Platforms
+// that put their credentials in src pass an empty bearerToken.
+func Getrepos(src, branch, bearerToken, workDir string, timeout time.Duration) (string, error) {
 
 	loggers := utils.SharedLogger()
 	suffix, err := randomSuffix()
@@ -65,7 +71,8 @@ func Getrepos(src, branch, token, workDir string, timeout time.Duration) (string
 	}
 
 	_, err = git.PlainCloneContext(ctx, dst, false, &git.CloneOptions{
-		URL: src,
+		URL:  src,
+		Auth: bearerAuth(bearerToken),
 
 		ReferenceName: plumbing.NewBranchReferenceName(branch),
 		//ReferenceName: plumbing.ReferenceName(branch),
@@ -108,6 +115,15 @@ func Getrepos(src, branch, token, workDir string, timeout time.Duration) (string
 	}
 
 	return dst, nil
+}
+
+// bearerAuth returns the go-git auth method for a bearer token, or nil when there
+// is none so the credentials embedded in the clone URL are used unchanged.
+func bearerAuth(token string) transport.AuthMethod {
+	if token == "" {
+		return nil
+	}
+	return &githttp.TokenAuth{Token: token}
 }
 
 func randomSuffix() (string, error) {

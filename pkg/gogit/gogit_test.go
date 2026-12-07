@@ -1,12 +1,17 @@
 package gogit
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	githttp "github.com/go-git/go-git/v5/plumbing/transport/http"
 )
 
 // makeLocalRepo creates a throwaway local git repository with one commit on
@@ -93,5 +98,71 @@ func TestGetreposCloneTimeout(t *testing.T) {
 		if strings.HasPrefix(e.Name(), "gcloc-extract-") {
 			t.Errorf("failed clone left temp dir behind: %s", e.Name())
 		}
+	}
+}
+
+// authRecordingServer answers every git request with 401 and records the
+// Authorization header and URL credentials of the first one, so a test can check
+// how Getrepos authenticated without needing a real git server.
+func authRecordingServer(t *testing.T) (srv *httptest.Server, authHeader, urlUser *string) {
+	t.Helper()
+	var header, user string
+	var once sync.Once
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		once.Do(func() {
+			header = r.Header.Get("Authorization")
+			if u, _, ok := r.BasicAuth(); ok {
+				user = u
+			}
+		})
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	t.Cleanup(srv.Close)
+	return srv, &header, &user
+}
+
+// TestGetreposSendsBearerToken verifies that a bearer token reaches the server as
+// an Authorization header, which is how Bitbucket Data Center accepts project and
+// repository access tokens.
+func TestGetreposSendsBearerToken(t *testing.T) {
+	srv, header, user := authRecordingServer(t)
+
+	_, err := Getrepos(srv.URL+"/scm/PRJ/repo.git", "main", "BBDC-abc/def+ghi", t.TempDir(), 10*time.Second)
+	if err == nil {
+		t.Fatal("expected the 401 to fail the clone")
+	}
+	if *header != "Bearer BBDC-abc/def+ghi" {
+		t.Errorf("Authorization header = %q, want the bearer token", *header)
+	}
+	if *user != "" {
+		t.Errorf("clone sent Basic credentials for user %q, want none", *user)
+	}
+}
+
+// TestGetreposWithoutTokenKeepsURLCredentials verifies that an empty bearer token
+// leaves authentication to the credentials embedded in the URL, as every platform
+// other than Bitbucket Data Center relies on.
+func TestGetreposWithoutTokenKeepsURLCredentials(t *testing.T) {
+	srv, header, user := authRecordingServer(t)
+	withCreds := strings.Replace(srv.URL, "http://", "http://someone:secret@", 1)
+
+	if _, err := Getrepos(withCreds+"/org/repo.git", "main", "", t.TempDir(), 10*time.Second); err == nil {
+		t.Fatal("expected the 401 to fail the clone")
+	}
+	if strings.HasPrefix(*header, "Bearer ") {
+		t.Errorf("Authorization header = %q, want no bearer token", *header)
+	}
+	if *user != "someone" {
+		t.Errorf("Basic user = %q, want the URL's user", *user)
+	}
+}
+
+func TestBearerAuth(t *testing.T) {
+	if got := bearerAuth(""); got != nil {
+		t.Errorf("bearerAuth(\"\") = %v, want nil", got)
+	}
+	got, ok := bearerAuth("tok").(*githttp.TokenAuth)
+	if !ok || got.Token != "tok" {
+		t.Errorf("bearerAuth(\"tok\") = %#v, want a TokenAuth carrying the token", got)
 	}
 }

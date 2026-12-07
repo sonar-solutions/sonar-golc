@@ -141,8 +141,14 @@ are not supported, because they cannot read the project, which every scan looks 
 
 #### Bitbucket Data Center
 
-Use an HTTP access token with **Project: Read** and **Repository: Read** permissions. The
-**Username** field is required, because repositories are cloned as that user.
+**Requires Bitbucket Server / Data Center 5.5 or later.** Tested on 8.19, 9.4 and 10.2.
+
+Use an HTTP access token with **Project: Read** and **Repository: Read** permissions. A
+personal token works on any supported version; project and repository tokens need Data
+Center 7.18 or later. A project or repository token only reaches its own project or
+repository. Passwords are not supported. GoLC sends the token as a Bearer header for both
+the REST API and the clone, so it also works on servers where Basic authentication is
+disabled, which is the default for new 10.x installs.
 
 #### Azure DevOps
 
