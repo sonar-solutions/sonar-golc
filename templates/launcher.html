@@ -792,7 +792,8 @@
           setTimeout(poll, 1000);
           return;
         }
-        setTimeout(() => log?.close(), 1500); // leaves time for its last lines
+        const ended = log; // a retry opens a new one, which must stay open
+        setTimeout(() => ended?.close(), 1500); // leaves time for its last lines
         await showOutcome(status);
       }
 
