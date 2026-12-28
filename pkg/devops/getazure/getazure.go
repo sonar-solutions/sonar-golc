@@ -26,7 +26,6 @@ type ProjectBranch struct {
 }
 
 type AzureConnect struct {
-	Ctx        context.Context
 	CoreClient core.Client
 }
 
@@ -64,7 +63,6 @@ type SummaryStats struct {
 type AnalyzeProject struct {
 	Project       core.TeamProjectReference
 	AzureClient   core.Client
-	Context       context.Context
 	ExclusionList *ExclusionList
 	Spin1         *spinner.Spinner
 	Org           string
@@ -72,7 +70,6 @@ type AnalyzeProject struct {
 
 type ParamsProjectAzure struct {
 	Client         core.Client
-	Context        context.Context
 	Projects       []core.TeamProjectReference
 	URL            string
 	AccessToken    string
@@ -122,7 +119,7 @@ func isProjectExcluded(exclusionList *utils.ExclusionList, projectKey string) bo
 	return projectExcluded
 }
 
-func isRepoEmpty(ctx context.Context, gitClient git.Client, projectID string, repoID string) (bool, error) {
+func isRepoEmpty(ctx context.Context, gitClient git.Client, projectID, repoID string) (bool, error) {
 	path := "/"
 	items, err := gitClient.GetItems(ctx, git.GetItemsArgs{
 		RepositoryId:   &repoID,
@@ -270,7 +267,6 @@ func GetRepoAzureList(platformConfig map[string]interface{}, exclusionFile strin
 	}
 
 	azureConnect := AzureConnect{
-		Ctx:        ctx,
 		CoreClient: coreClient,
 	}
 
@@ -293,7 +289,7 @@ func GetRepoAzureList(platformConfig map[string]interface{}, exclusionFile strin
 		// Set Parmams
 		params := getCommonParams(azureConnect, platformConfig, projects, exclusionList, exludedprojects, spin, ApiURL)
 		// Analyse Get important Branch
-		importantBranches, emptyRepo, nbRepos, TotalBranches, totalExclude, totalArchiv, err = getRepoAnalyse(params, gitClient)
+		importantBranches, emptyRepo, nbRepos, TotalBranches, totalExclude, totalArchiv, err = getRepoAnalyse(ctx, params, gitClient)
 		if err != nil {
 			spin.Stop()
 			return nil, err
@@ -315,7 +311,7 @@ func GetRepoAzureList(platformConfig map[string]interface{}, exclusionFile strin
 		// Set Parmams
 		params := getCommonParams(azureConnect, platformConfig, projects, exclusionList, exludedprojects, spin, ApiURL)
 		// Analyse Get important Branch
-		importantBranches, emptyRepo, nbRepos, TotalBranches, totalExclude, totalArchiv, err = getRepoAnalyse(params, gitClient)
+		importantBranches, emptyRepo, nbRepos, TotalBranches, totalExclude, totalArchiv, err = getRepoAnalyse(ctx, params, gitClient)
 		if err != nil {
 			spin.Stop()
 			return nil, err
@@ -374,7 +370,6 @@ func GetRepoAzureList(platformConfig map[string]interface{}, exclusionFile strin
 func getCommonParams(azureConnect AzureConnect, platformConfig map[string]interface{}, project []core.TeamProjectReference, exclusionList *utils.ExclusionList, excludeproject int, spin *spinner.Spinner, apiURL string) ParamsProjectAzure {
 	return ParamsProjectAzure{
 		Client:   azureConnect.CoreClient,
-		Context:  azureConnect.Ctx,
 		Projects: project,
 
 		URL:            platformConfig["Url"].(string),
@@ -431,7 +426,7 @@ func printSummary(Org string, stats SummaryStats) {
 	}
 }
 
-func getRepoAnalyse(params ParamsProjectAzure, gitClient git.Client) ([]ProjectBranch, int, int, int, int, int, error) {
+func getRepoAnalyse(ctx context.Context, params ParamsProjectAzure, gitClient git.Client) ([]ProjectBranch, int, int, int, int, int, error) {
 
 	var emptyRepos = 0
 	var totalexclude = 0
@@ -465,7 +460,7 @@ func getRepoAnalyse(params ParamsProjectAzure, gitClient git.Client) ([]ProjectB
 
 		loggers.Infof("\t🟢  Analyse Project: %s \n", *project.Name)
 
-		archivedCount, emptyCount, excludedCount, repos, err := listReposForProject(params, *project.Name, gitClient)
+		archivedCount, emptyCount, excludedCount, repos, err := listReposForProject(ctx, params, *project.Name, gitClient)
 
 		if err != nil {
 			if len(params.SingleRepos) == 0 {
@@ -497,7 +492,7 @@ func getRepoAnalyse(params ParamsProjectAzure, gitClient git.Client) ([]ProjectB
 
 		for _, repo := range repos {
 			loggers.Debugf("→ repo %s/%s: analyzing", *project.Name, *repo.Name)
-			largestRepoBranch, repobranches, brsize, err := analyzeRepoBranches(params, *project.Name, *repo.Name, gitClient, cpt, spin1)
+			largestRepoBranch, repobranches, brsize, err := analyzeRepoBranches(ctx, params, *project.Name, *repo.Name, gitClient, cpt, spin1)
 
 			if err != nil {
 				if params.SingleBranch != "" {
@@ -581,7 +576,7 @@ type azureRepoList struct {
 // same way archived repositories are on the other platforms. On any error
 // (insufficient permissions, older server, network) it logs a warning and returns
 // an empty set so the scan proceeds rather than failing.
-func fetchDisabledRepoIDs(parms ParamsProjectAzure, projectKey string) map[string]bool {
+func fetchDisabledRepoIDs(ctx context.Context, parms ParamsProjectAzure, projectKey string) map[string]bool {
 	loggers := utils.SharedLogger()
 	disabled := make(map[string]bool)
 
@@ -592,7 +587,7 @@ func fetchDisabledRepoIDs(parms ParamsProjectAzure, projectKey string) map[strin
 	// Bound the call: the shared HTTP client has no request timeout, so a server
 	// that accepts the connection but never responds would otherwise hang the
 	// whole scan instead of degrading gracefully.
-	ctx, cancel := context.WithTimeout(parms.Context, 30*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 
 	endpoint := fmt.Sprintf("%s/%s/_apis/git/repositories?api-version=6.0", parms.ApiURL, url.PathEscape(projectKey))
@@ -645,14 +640,14 @@ func azureDiscoverySkipped(nbRepos, empty, excluded, archived, analyzed int) int
 	return skipped
 }
 
-func listReposForProject(parms ParamsProjectAzure, projectKey string, gitClient git.Client) (int, int, int, []git.GitRepository, error) {
+func listReposForProject(ctx context.Context, parms ParamsProjectAzure, projectKey string, gitClient git.Client) (int, int, int, []git.GitRepository, error) {
 	var allRepos []git.GitRepository
 	var archivedCount, emptyCount, excludedCount int
 	loggers := utils.SharedLogger()
 
 	// Disabled (archived-equivalent) repos are detected via a raw REST call
 	// because the pinned SDK does not expose the isDisabled flag.
-	disabledRepos := fetchDisabledRepoIDs(parms, projectKey)
+	disabledRepos := fetchDisabledRepoIDs(ctx, parms, projectKey)
 
 	// Convert SingleRepos (comma-separated) to a clean slice, ignoring blank
 	// entries and surrounding whitespace (e.g. "repo1, repo2 ,repo3").
@@ -660,7 +655,7 @@ func listReposForProject(parms ParamsProjectAzure, projectKey string, gitClient 
 
 	// Get repositories
 	loggers.Debugf("→ project %s: fetching repos from API", projectKey)
-	repos, err := gitClient.GetRepositories(parms.Context, git.GetRepositoriesArgs{
+	repos, err := gitClient.GetRepositories(ctx, git.GetRepositoriesArgs{
 		Project: &projectKey,
 	})
 	if err != nil {
@@ -695,7 +690,7 @@ func listReposForProject(parms ParamsProjectAzure, projectKey string, gitClient 
 			continue
 		}
 
-		isEmpty, err := isRepoEmpty(parms.Context, gitClient, projectKey, repoID)
+		isEmpty, err := isRepoEmpty(ctx, gitClient, projectKey, repoID)
 
 		if err != nil {
 			return 0, 0, 0, nil, err
@@ -722,7 +717,7 @@ func contains(slice []string, item string) bool {
 	return false
 }
 
-func analyzeRepoBranches(parms ParamsProjectAzure, projectKey string, repo string, gitClient git.Client, cpt int, spin1 *spinner.Spinner) (string, int, int64, error) {
+func analyzeRepoBranches(ctx context.Context, parms ParamsProjectAzure, projectKey, repo string, gitClient git.Client, cpt int, spin1 *spinner.Spinner) (string, int, int64, error) {
 
 	var largestRepoBranch string
 	var nbrbranch int
@@ -730,7 +725,7 @@ func analyzeRepoBranches(parms ParamsProjectAzure, projectKey string, repo strin
 	var brsize int64
 	loggers := utils.SharedLogger()
 
-	largestRepoBranch, brsize, nbrbranch, err = getMostImportantBranch(parms.Context, gitClient, projectKey, repo, parms.Period, parms.DefaultB, parms.SingleBranch)
+	largestRepoBranch, brsize, nbrbranch, err = getMostImportantBranch(ctx, gitClient, projectKey, repo, parms.Period, parms.DefaultB, parms.SingleBranch)
 	if err != nil {
 		spin1.Stop()
 		return "", 0, 1, err
@@ -759,7 +754,7 @@ func defaultBranchName(repo *git.GitRepository) (string, bool) {
 	return strings.TrimPrefix(*repo.DefaultBranch, REF), true
 }
 
-func getMostImportantBranch(ctx context.Context, gitClient git.Client, projectID string, repoID string, periode int, DefaultB bool, Singlebranch string) (string, int64, int, error) {
+func getMostImportantBranch(ctx context.Context, gitClient git.Client, projectID, repoID string, periode int, DefaultB bool, Singlebranch string) (string, int64, int, error) {
 
 	since := time.Now().AddDate(0, periode, 0)
 	sinceStr := since.Format(time.RFC3339)
@@ -790,7 +785,7 @@ func getMostImportantBranch(ctx context.Context, gitClient git.Client, projectID
 		return handleNonDefaultBranch(ctx, gitClient, projectID, repoID, sinceStr, branchName)
 	}
 }
-func handleNonDefaultBranch(ctx context.Context, gitClient git.Client, projectID string, repoID string, sinceStr string, defaultBranch string) (string, int64, int, error) {
+func handleNonDefaultBranch(ctx context.Context, gitClient git.Client, projectID, repoID, sinceStr, defaultBranch string) (string, int64, int, error) {
 
 	var mostImportantBranch string
 	var maxCommits int
@@ -847,7 +842,7 @@ func handleNonDefaultBranch(ctx context.Context, gitClient git.Client, projectID
 	return mostImportantBranch, totalCommitSize, len(*branches), nil
 }
 
-func handleDefaultOrSingleBranch(ctx context.Context, gitClient git.Client, projectID string, repoID string, defaultBranch string, singleBranch string, sinceStr string) (string, int64, int, error) {
+func handleDefaultOrSingleBranch(ctx context.Context, gitClient git.Client, projectID, repoID, defaultBranch, singleBranch, sinceStr string) (string, int64, int, error) {
 
 	var branchName string
 
@@ -897,7 +892,7 @@ func handleDefaultOrSingleBranch(ctx context.Context, gitClient git.Client, proj
 	return branchName, commitSize, 1, nil
 }
 
-func getCommitDetails(ctx context.Context, gitClient git.Client, projectID string, repoID string, branchName string, sinceStr string) (int, int64, error) {
+func getCommitDetails(ctx context.Context, gitClient git.Client, projectID, repoID, branchName, sinceStr string) (int, int64, error) {
 	commitCount, err := getCommitCount(ctx, gitClient, projectID, repoID, branchName, sinceStr)
 	if err != nil {
 		return 0, 0, err
@@ -907,7 +902,7 @@ func getCommitDetails(ctx context.Context, gitClient git.Client, projectID strin
 	return commitCount, commitSize, nil
 }
 
-func getCommitCount(ctx context.Context, gitClient git.Client, projectID string, repoID string, branchName string, sinceStr string) (int, error) {
+func getCommitCount(ctx context.Context, gitClient git.Client, projectID, repoID, branchName, sinceStr string) (int, error) {
 	totalCommits := 0
 	pages := 100
 	skip := 0

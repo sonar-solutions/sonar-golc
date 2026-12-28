@@ -200,7 +200,7 @@ func TestGetRepoAnalyse_Fallback(t *testing.T) {
 		// analysis fails for every repo and the fallback path is exercised.
 		repoErr: context.DeadlineExceeded,
 		repos: &[]git.GitRepository{
-			{Id: &id1, Name: strPtr("nildef"), DefaultBranch: nil},                  // -> skipped
+			{Id: &id1, Name: strPtr("nildef"), DefaultBranch: nil},                       // -> skipped
 			{Id: &id2, Name: strPtr("hasdef"), DefaultBranch: strPtr("refs/heads/main")}, // -> uses "main"
 		},
 		items:    &[]git.GitItem{{Path: strPtr("/")}}, // non-empty -> repos not "empty"
@@ -210,7 +210,6 @@ func TestGetRepoAnalyse_Fallback(t *testing.T) {
 	spin := spinner.New(spinner.CharSets[35], 100*time.Millisecond)
 	spin.Writer = io.Discard
 	params := ParamsProjectAzure{
-		Context:       context.Background(),
 		Projects:      []core.TeamProjectReference{{Name: strPtr("proj1")}},
 		Organization:  "org",
 		Exclusionlist: utils.NewExclusionList(nil, nil),
@@ -219,7 +218,7 @@ func TestGetRepoAnalyse_Fallback(t *testing.T) {
 		Period:        -1,
 	}
 
-	branches, empty, nbRepos, _, _, _, err := getRepoAnalyse(params, fc)
+	branches, empty, nbRepos, _, _, _, err := getRepoAnalyse(context.Background(), params, fc)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -248,7 +247,6 @@ func TestGetRepoAnalyse_EmptyRepos(t *testing.T) {
 	spin := spinner.New(spinner.CharSets[35], 100*time.Millisecond)
 	spin.Writer = io.Discard
 	params := ParamsProjectAzure{
-		Context:       context.Background(),
 		Projects:      []core.TeamProjectReference{{Name: strPtr("proj1")}},
 		Organization:  "org",
 		Exclusionlist: utils.NewExclusionList(nil, nil),
@@ -256,7 +254,7 @@ func TestGetRepoAnalyse_EmptyRepos(t *testing.T) {
 		Period:        -1,
 	}
 
-	branches, empty, nbRepos, _, excluded, archived, err := getRepoAnalyse(params, fc)
+	branches, empty, nbRepos, _, excluded, archived, err := getRepoAnalyse(context.Background(), params, fc)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
