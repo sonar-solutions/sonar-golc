@@ -16,7 +16,6 @@ import (
 // pointing ApiURL at the given test server.
 func newDisabledReposParams(apiURL string) ParamsProjectAzure {
 	return ParamsProjectAzure{
-		Context:     context.Background(),
 		ApiURL:      apiURL,
 		AccessToken: "token",
 	}
@@ -33,7 +32,7 @@ func TestFetchDisabledRepoIDs_ParsesDisabledFlag(t *testing.T) {
 	}))
 	defer ts.Close()
 
-	disabled := fetchDisabledRepoIDs(newDisabledReposParams(ts.URL), "PROJ")
+	disabled := fetchDisabledRepoIDs(context.Background(), newDisabledReposParams(ts.URL), "PROJ")
 
 	if len(disabled) != 1 {
 		t.Fatalf("expected exactly 1 disabled repo, got %d: %v", len(disabled), disabled)
@@ -47,7 +46,7 @@ func TestFetchDisabledRepoIDs_ParsesDisabledFlag(t *testing.T) {
 func TestFetchDisabledRepoIDs_BadEndpointIsEmpty(t *testing.T) {
 	// A control character in the URL makes request construction fail, exercising
 	// the early-return warning path without any network call.
-	if disabled := fetchDisabledRepoIDs(newDisabledReposParams("http://\x7f-bad"), "PROJ"); len(disabled) != 0 {
+	if disabled := fetchDisabledRepoIDs(context.Background(), newDisabledReposParams("http://\x7f-bad"), "PROJ"); len(disabled) != 0 {
 		t.Errorf("expected empty set when the request cannot be built, got %v", disabled)
 	}
 }
@@ -58,7 +57,7 @@ func TestFetchDisabledRepoIDs_Non200IsEmpty(t *testing.T) {
 	}))
 	defer ts.Close()
 
-	if disabled := fetchDisabledRepoIDs(newDisabledReposParams(ts.URL), "PROJ"); len(disabled) != 0 {
+	if disabled := fetchDisabledRepoIDs(context.Background(), newDisabledReposParams(ts.URL), "PROJ"); len(disabled) != 0 {
 		t.Errorf("expected empty set on non-200 response, got %v", disabled)
 	}
 }
@@ -69,7 +68,7 @@ func TestFetchDisabledRepoIDs_BadJSONIsEmpty(t *testing.T) {
 	}))
 	defer ts.Close()
 
-	if disabled := fetchDisabledRepoIDs(newDisabledReposParams(ts.URL), "PROJ"); len(disabled) != 0 {
+	if disabled := fetchDisabledRepoIDs(context.Background(), newDisabledReposParams(ts.URL), "PROJ"); len(disabled) != 0 {
 		t.Errorf("expected empty set on malformed JSON, got %v", disabled)
 	}
 }
@@ -108,13 +107,12 @@ func TestListReposForProject_CountsDisabled(t *testing.T) {
 	}
 
 	parms := ParamsProjectAzure{
-		Context:       context.Background(),
 		ApiURL:        ts.URL,
 		AccessToken:   "token",
 		Exclusionlist: &utils.ExclusionList{Projects: map[string]bool{}, Repos: map[string]bool{}},
 	}
 
-	archived, empty, excluded, repos, err := listReposForProject(parms, "PROJ", fc)
+	archived, empty, excluded, repos, err := listReposForProject(context.Background(), parms, "PROJ", fc)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -152,7 +150,6 @@ func TestListReposForProject_ExcludedAndEmpty(t *testing.T) {
 	}
 
 	parms := ParamsProjectAzure{
-		Context:     context.Background(),
 		ApiURL:      ts.URL,
 		AccessToken: "token",
 		Exclusionlist: &utils.ExclusionList{
@@ -161,7 +158,7 @@ func TestListReposForProject_ExcludedAndEmpty(t *testing.T) {
 		},
 	}
 
-	archived, empty, excluded, repos, err := listReposForProject(parms, "PROJ", fc)
+	archived, empty, excluded, repos, err := listReposForProject(context.Background(), parms, "PROJ", fc)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
