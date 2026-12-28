@@ -446,3 +446,18 @@ func TestParseSingleRepos(t *testing.T) {
 		})
 	}
 }
+
+func TestAzureAPIURLWithAndWithoutTrailingSlash(t *testing.T) {
+	cases := map[string]string{
+		"https://dev.azure.com":        "https://dev.azure.com/DefaultCollection",
+		"https://dev.azure.com/":       "https://dev.azure.com/DefaultCollection",
+		"https://ado.example.com/tfs":  "https://ado.example.com/tfs/DefaultCollection",
+		"https://ado.example.com/tfs/": "https://ado.example.com/tfs/DefaultCollection",
+	}
+	for serverURL, want := range cases {
+		cfg := map[string]interface{}{"Url": serverURL, "Organization": "DefaultCollection"}
+		if got := azureAPIURL(cfg); got != want {
+			t.Errorf("azureAPIURL(%q) = %q, want %q", serverURL, got, want)
+		}
+	}
+}

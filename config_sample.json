@@ -11,7 +11,6 @@
         "Url": "http://your-bitbucket-server:7990/",
         "Apiver": "1.0",
         "Baseapi": "rest/api/",
-        "Protocol": "http",
         "FileExclusion": ".cloc_bitbucketdc_ignore",
         "ExtExclusion": [],
         "ExcludePaths": [],

@@ -287,10 +287,12 @@ func azureCloneURL(platformConfig map[string]interface{}, projectKey, repoSlug s
 // instead (RepoParams.BearerToken). Bearer is the only form every token type accepts
 // on every version: project and repository tokens fail with any username in the
 // URL, new 10.x installs disable Basic authentication, and a token containing "/"
-// breaks a URL that embeds it. hostAndPath is the server URL without its scheme,
-// ending in "/".
-func bitbucketDCCloneURL(protocol, hostAndPath, projectKey, repoSlug string) string {
-	return fmt.Sprintf("%s://%sscm/%s/%s.git", protocol, hostAndPath, projectKey, repoSlug)
+// breaks a URL that embeds it.
+//
+// The scheme comes from serverURL, as it does for the API calls, so the two cannot
+// disagree.
+func bitbucketDCCloneURL(serverURL, projectKey, repoSlug string) string {
+	return fmt.Sprintf("%sscm/%s/%s.git", utils.ServerURL(serverURL), projectKey, repoSlug)
 }
 
 func extractDomain(url string) string {
@@ -962,7 +964,7 @@ func analyseBitCRepo(project interface{}, DestinationResult string, platformConf
 }
 
 // Analysis functions for Bitbucket DC
-func analyseBitSRVRepo(project interface{}, DestinationResult string, platformConfig map[string]interface{}, trimmedURL string, spin *spinner.Spinner, results chan int, count *atomic.Int64) {
+func analyseBitSRVRepo(project interface{}, DestinationResult string, platformConfig map[string]interface{}, spin *spinner.Spinner, results chan int, count *atomic.Int64) {
 	p := project.(getbibucketdc.ProjectBranch)
 	var excludeExtensions []string
 
@@ -976,7 +978,7 @@ func analyseBitSRVRepo(project interface{}, DestinationResult string, platformCo
 		Namespace:    "",
 		RepoSlug:     p.RepoSlug,
 		MainBranch:   p.MainBranch,
-		PathToScan:   bitbucketDCCloneURL(platformConfig["Protocol"].(string), trimmedURL, p.ProjectKey, p.RepoSlug),
+		PathToScan:   bitbucketDCCloneURL(platformConfig["Url"].(string), p.ProjectKey, p.RepoSlug),
 		WorkDir:      getWorkDir(platformConfig),
 		CloneTimeout: getCloneTimeout(platformConfig),
 		BearerToken:  platformConfig["AccessToken"].(string),
@@ -1249,15 +1251,11 @@ func AnalyseReposListBitC(DestinationResult string, platformConfig map[string]in
 
 // Analysis function call for BitBucket DC
 func AnalyseReposListBitSRV(DestinationResult string, platformConfig map[string]interface{}, repolist []getbibucketdc.ProjectBranch) (cpt int) {
-	URLcut := platformConfig["Protocol"].(string) + "://"
-	trimmedURL := strings.TrimPrefix(platformConfig["Url"].(string), URLcut)
 	repoInterfaces := make([]interface{}, len(repolist))
 	for i, v := range repolist {
 		repoInterfaces[i] = v
 	}
-	return AnalyseReposList(DestinationResult, platformConfig, repoInterfaces, func(project interface{}, DestinationResult string, platformConfig map[string]interface{}, spin *spinner.Spinner, results chan int, count *atomic.Int64) {
-		analyseBitSRVRepo(project, DestinationResult, platformConfig, trimmedURL, spin, results, count)
-	})
+	return AnalyseReposList(DestinationResult, platformConfig, repoInterfaces, analyseBitSRVRepo)
 }
 
 // Analysis function call for GitHub
@@ -1684,9 +1682,8 @@ func runGolcInProcess(platform string) {
 
 		gitproject, err := getazure.GetRepoAzureList(platformConfig, fileexclusionEX)
 		if err != nil {
-			//fmt.Printf(errorMessageRepos, platformConfig["Organization"].(string), err)
-			logger.Errorf(errorMessageRepos, platformConfig["Organization"].(string), err)
-			return
+			logger.Errorf("❌ Azure DevOps: %v", err)
+			exitGolc(1)
 		}
 
 		if len(gitproject) == 0 {
@@ -1731,8 +1728,8 @@ func runGolcInProcess(platform string) {
 
 		gitproject, err := getgitlab.GetRepoGitLabList(platformConfig, fileexclusionEX)
 		if err != nil {
-			logger.Errorf(errorMessageRepos, platformConfig["Organization"].(string), err)
-			return
+			logger.Errorf("❌ GitLab: %v", err)
+			exitGolc(1)
 		}
 
 		if len(gitproject) == 0 {
@@ -1753,7 +1750,7 @@ func runGolcInProcess(platform string) {
 		startTime = time.Now()
 		projects, err := getbibucketdc.GetProjectBitbucketList(platformConfig, fileexclusionEX)
 		if err != nil {
-			logger.Errorf("❌ Error Get Info Projects in Bitbucket server '%s' : ", err)
+			logger.Errorf("❌ Bitbucket Data Center: %v", err)
 			exitGolc(1)
 		}
 
@@ -1776,8 +1773,8 @@ func runGolcInProcess(platform string) {
 		projects1, err := getbibucket.GetProjectBitbucketListCloud(platformConfig, fileexclusionEX)
 
 		if err != nil {
-			logger.Errorf("❌ Error Get Info Project(s) in Bitbucket cloud '%v' ", err)
-			return
+			logger.Errorf("❌ Bitbucket Cloud: %v", err)
+			exitGolc(1)
 		}
 		if len(projects1) == 0 {
 			logger.Errorf(errorMessageAnalyse)

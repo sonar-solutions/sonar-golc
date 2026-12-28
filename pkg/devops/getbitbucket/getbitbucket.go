@@ -3,6 +3,7 @@ package getbibucket
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -59,6 +60,15 @@ type ProjectcsResponse struct {
 type ExclusionList struct {
 	Projects map[string]bool
 	Repos    map[string]bool
+}
+
+// ErrorReply is the body Bitbucket Cloud sends with an error status.
+type ErrorReply struct {
+	Error ErrorDetail `json:"error"`
+}
+
+type ErrorDetail struct {
+	Message string `json:"message"`
 }
 
 type ParamsProjectBitbucket struct {
@@ -185,7 +195,7 @@ func GetProjectBitbucketListCloud(platformConfig map[string]interface{}, exclusi
 
 	project := platformConfig["Project"].(string)
 	repos := platformConfig["Repos"].(string)
-	bitbucketURLBase := fmt.Sprintf("%s%s/", platformConfig["Url"].(string), platformConfig["Apiver"].(string))
+	bitbucketURLBase := fmt.Sprintf("%s%s/", utils.ServerURL(platformConfig["Url"].(string)), platformConfig["Apiver"].(string))
 
 	projects, exludedprojects, err = getProjectsToAnalyse(platformConfig["Workspace"].(string), project, repos, accessToken, users, bitbucketURLBase, exclusionList)
 	if err != nil {
@@ -397,7 +407,7 @@ func getAllProjectsWithAuth(workspace, accessToken, users, bitbucketURLBase stri
 
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
-		return nil, 0, fmt.Errorf("HTTP %d: %s", resp.StatusCode, string(body))
+		return nil, 0, refusedRequestError(resp.StatusCode, body)
 	}
 
 	body, err := io.ReadAll(resp.Body)
@@ -476,6 +486,44 @@ func getAllProjectsWithAuth(workspace, accessToken, users, bitbucketURLBase stri
 
 // getProjectsToAnalyse picks the projects to scan: the named project keys, the
 // projects holding the named repositories, or every project in the workspace.
+// errCredentialsNotVerified is Bitbucket Cloud's answer to a malformed API token: a 503
+// HTML page from its authorization service instead of a 401.
+var errCredentialsNotVerified = errors.New("the credentials could not be verified, check the email address and the API token")
+
+// isCredentialsError reports whether err is about the credentials rather than about what
+// was requested, so asking for something else would fail the same way.
+func isCredentialsError(err error) bool {
+	return errors.Is(err, utils.ErrTokenRejected) || errors.Is(err, errCredentialsNotVerified)
+}
+
+// refusedRequestError explains a reply other than 200 on a single line, with Bitbucket's
+// own message when the reply carries one. An HTML page is reduced to its visible words:
+// the web UI only shows the last line of the log.
+func refusedRequestError(status int, body []byte) error {
+	detail := fmt.Sprintf("HTTP %d", status)
+	if message := bitbucketMessage(body); message != "" {
+		detail += ": " + message
+	}
+
+	switch {
+	case status == http.StatusUnauthorized:
+		return fmt.Errorf("%w (%s)", utils.ErrTokenRejected, detail)
+	case status == http.StatusServiceUnavailable && strings.Contains(string(body), "ext_authz_error"):
+		return fmt.Errorf("%w (HTTP %d)", errCredentialsNotVerified, status)
+	default:
+		return errors.New(detail)
+	}
+}
+
+func bitbucketMessage(body []byte) string {
+	var reply ErrorReply
+	if json.Unmarshal(body, &reply) == nil && reply.Error.Message != "" {
+		return reply.Error.Message
+	}
+
+	return strings.Join(strings.Fields(utils.CondenseHTMLError(string(body))), " ")
+}
+
 func getProjectsToAnalyse(workspace, project, repos, accessToken, users, bitbucketURLBase string, exclusionList *utils.ExclusionList) ([]Projectc, int, error) {
 	loggers := utils.SharedLogger()
 
@@ -534,7 +582,10 @@ func getProjectsOfReposWithAuth(workspace, repoSlugs, accessToken, users, bitbuc
 		loggers.Debugf(logResponseFmt, url, resp.Status)
 
 		if err == nil && resp.StatusCode != http.StatusOK {
-			err = fmt.Errorf("HTTP %d", resp.StatusCode)
+			err = refusedRequestError(resp.StatusCode, body)
+		}
+		if isCredentialsError(err) {
+			return nil, 0, err
 		}
 		if err != nil {
 			loggers.Errorf("❌ Error fetching repository <%s>: %v", repoSlug, err)
@@ -599,8 +650,9 @@ func getSepecificProjectsWithAuth(workspace, projectKeys, accessToken, users, bi
 		loggers.Debugf(logResponseFmt, url, resp.Status)
 
 		if resp.StatusCode != http.StatusOK {
+			body, _ := io.ReadAll(resp.Body)
 			resp.Body.Close()
-			return nil, 0, fmt.Errorf("%s - HTTP %d", projectKey, resp.StatusCode)
+			return nil, 0, fmt.Errorf("project %s: %w", projectKey, refusedRequestError(resp.StatusCode, body))
 		}
 
 		body, err := io.ReadAll(resp.Body)
@@ -952,7 +1004,7 @@ func isRepositoryEmpty(workspace, repoSlug, mainbranch, accessToken, users, bitb
 	return false, nil
 }
 
-func fetchFiles(url string, accessToken string, users string) (*Response1, error) {
+func fetchFiles(url, accessToken, users string) (*Response1, error) {
 	req, err := http.NewRequest("GET", url, nil)
 	if err != nil {
 		return nil, err
@@ -1030,7 +1082,7 @@ func analyzeRepoBranches(parms ParamsProjectBitbucket, repo *bitbucket.Repositor
 	return largestRepoBranch, repoBranches, brsize, nil
 }
 
-func getSingleBranches(parms ParamsProjectBitbucket, singlebranch string, repoSlug string, spin1 *spinner.Spinner) ([]*bitbucket.RepositoryBranch, string, int, error) {
+func getSingleBranches(parms ParamsProjectBitbucket, singlebranch, repoSlug string, spin1 *spinner.Spinner) ([]*bitbucket.RepositoryBranch, string, int, error) {
 
 	var repoBranches1 []*bitbucket.RepositoryBranch
 

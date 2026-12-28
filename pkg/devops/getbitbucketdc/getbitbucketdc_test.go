@@ -2,9 +2,12 @@ package getbibucketdc
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -535,5 +538,126 @@ func TestDetermineProjectsAndRepos_ExcludedRepoSkipped(t *testing.T) {
 	}
 	if len(repos) != 1 || repos[0].Slug != "repo2" {
 		t.Fatalf("expected only repo2, got %+v", repos)
+	}
+}
+
+// TestGetProjectBitbucketListServerURLSlash lists a repository through every API call of
+// the default flow, with the server URL written with and without its trailing slash. The
+// fake server only answers well-formed paths, so one badly joined URL loses the repository.
+func TestGetProjectBitbucketListServerURLSlash(t *testing.T) {
+	t.Chdir(t.TempDir())
+	if err := os.MkdirAll("Results/config", 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, contextPath := range []string{"", "/bitbucket"} {
+		api := contextPath + "/rest/api/1.0/projects"
+		answers := map[string]string{
+			api:                              `{"isLastPage":true,"values":[{"key":"PRJ","name":"Project"}]}`,
+			api + "/PRJ/repos":               `{"isLastPage":true,"values":[{"slug":"repo","name":"repo"}]}`,
+			api + "/PRJ/repos/repo":          `{"slug":"repo","name":"repo"}`,
+			api + "/PRJ/repos/repo/branches": `{"isLastPage":true,"values":[{"displayId":"main","isDefault":true}]}`,
+			api + "/PRJ/repos/repo/browse":   `{"isLastPage":true,"children":{"size":1,"values":[{"path":{"components":["a.go"],"name":"a.go"},"type":"FILE","size":42}]}}`,
+		}
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			answer, ok := answers[r.URL.Path]
+			if !ok {
+				http.NotFound(w, r)
+				return
+			}
+			fmt.Fprint(w, answer)
+		}))
+		defer srv.Close()
+
+		for _, slash := range []string{"", "/"} {
+			for _, selection := range [][2]string{{"", ""}, {"PRJ", "repo"}} {
+				serverURL := srv.URL + contextPath + slash
+				t.Run(fmt.Sprintf("%s%s project=%q", contextPath, slash, selection[0]), func(t *testing.T) {
+					got, err := GetProjectBitbucketList(map[string]interface{}{
+						"Url": serverURL, "Baseapi": "rest/api/", "Apiver": "1.0", "AccessToken": "token",
+						"Organization": "org", "Project": selection[0], "Repos": selection[1],
+						"Branch": "", "DefaultBranch": true,
+					}, "0")
+					if err != nil {
+						t.Fatalf("listing %s: %v", serverURL, err)
+					}
+					if len(got) != 1 || got[0].RepoSlug != "repo" || got[0].MainBranch != "main" {
+						t.Errorf("listing %s = %+v, want the one repository on main", serverURL, got)
+					}
+				})
+			}
+		}
+	}
+}
+
+// TestRefusedRequestStopsTheListing guards against paging through an error reply. Bitbucket
+// answers a refused request with JSON, which used to be read as an empty page with more to
+// come, so a mistyped token made GoLC repeat the same request forever.
+func TestRefusedRequestStopsTheListing(t *testing.T) {
+	const refusal = `{"errors":[{"context":null,"message":"Authentication failed","exceptionName":null}]}`
+	el := &utils.ExclusionList{Projects: map[string]bool{}, Repos: map[string]bool{}}
+
+	listings := map[string]func(url string) error{
+		"projects": func(url string) error { _, err := fetchAllProjects(url, "bad", el); return err },
+		"repos":    func(url string) error { _, _, _, err := fetchAllRepos(url, "bad", el); return err },
+		"branches": func(url string) error { _, err := fetchAllBranches(url, "bad"); return err },
+	}
+	for name, list := range listings {
+		for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusInternalServerError} {
+			t.Run(fmt.Sprintf("%s %d", name, status), func(t *testing.T) {
+				requests := 0
+				ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					requests++
+					if requests > 1 {
+						// Ends the loop if it ever comes back, so the test fails instead of hanging.
+						fmt.Fprint(w, `{"isLastPage":true}`)
+						return
+					}
+					w.WriteHeader(status)
+					fmt.Fprint(w, refusal)
+				}))
+				defer ts.Close()
+
+				err := list(ts.URL)
+				if err == nil {
+					t.Fatal("a refused request must be an error")
+				}
+				if requests != 1 {
+					t.Errorf("sent %d requests, want 1", requests)
+				}
+				if want := fmt.Sprintf("HTTP %d: Authentication failed", status); !strings.Contains(err.Error(), want) {
+					t.Errorf("error = %q, want it to contain %q", err, want)
+				}
+				if got := errors.Is(err, utils.ErrTokenRejected); got != (status == http.StatusUnauthorized) {
+					t.Errorf("reported as a rejected token = %v for HTTP %d", got, status)
+				}
+			})
+		}
+	}
+}
+
+// TestRejectedTokenIsReportedForEverySelection checks that the reason reaches the user
+// whichever way the scan was narrowed down, after a single request.
+func TestRejectedTokenIsReportedForEverySelection(t *testing.T) {
+	el := &utils.ExclusionList{Projects: map[string]bool{}, Repos: map[string]bool{}}
+	for _, selection := range [][2]string{{"", ""}, {"PRJ", ""}, {"PRJ", "repo-a, repo-b"}} {
+		requests := 0
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			requests++
+			w.WriteHeader(http.StatusUnauthorized)
+			fmt.Fprint(w, "<html>Unauthorized</html>")
+		}))
+
+		_, _, err := determineProjectsAndRepos(map[string]interface{}{
+			"Project": selection[0], "Repos": selection[1], "AccessToken": "bad",
+		}, el, ts.URL, newTestSpinner())
+		ts.Close()
+
+		if !errors.Is(err, utils.ErrTokenRejected) {
+			t.Errorf("selection %v: error = %v, want the rejected token", selection, err)
+		}
+		if requests != 1 {
+			t.Errorf("selection %v: sent %d requests, want 1", selection, requests)
+		}
 	}
 }

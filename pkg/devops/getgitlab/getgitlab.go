@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
 	"strings"
 	"time"
@@ -807,6 +808,24 @@ func handleNonDefaultBranchCase(ctx nonDefaultCtx) ([]ProjectBranch, int) {
 	}
 }
 
+// gitlabAPIURL builds the REST API address from the configured server URL, with or without
+// a trailing slash.
+func gitlabAPIURL(platformConfig map[string]interface{}) string {
+	return utils.ServerURL(platformConfig["Url"].(string)) + platformConfig["Baseapi"].(string) + platformConfig["Apiver"].(string)
+}
+
+// checkToken returns an error when GitLab rejects the access token. The listing that follows
+// skips every group or project it cannot read, so a rejected token would end up reported as
+// missing projects. Any other failure is left to the listing, which knows what it asked for.
+func checkToken(client *gitlab.Client) error {
+	_, resp, err := client.Users.CurrentUser()
+	if err != nil && resp != nil && resp.StatusCode == http.StatusUnauthorized {
+		return fmt.Errorf("%w (HTTP %d)", utils.ErrTokenRejected, resp.StatusCode)
+	}
+
+	return nil
+}
+
 func GetRepoGitLabList(platformConfig map[string]interface{}, exclusionfile string) ([]ProjectBranch, error) {
 
 	var projectBranches []ProjectBranch
@@ -814,7 +833,6 @@ func GetRepoGitLabList(platformConfig map[string]interface{}, exclusionfile stri
 	var TotalBranches int = 0 // Counter Number of Branches on All Repositories
 	var exclusionList ExclusionRepos
 	var err1 error
-	var totalSize int
 	loggers := utils.SharedLogger()
 
 	excludedProjects := 0
@@ -823,8 +841,7 @@ func GetRepoGitLabList(platformConfig map[string]interface{}, exclusionfile stri
 	// Calculating the period
 	until := time.Now()
 	since := until.AddDate(0, int(platformConfig["Period"].(float64)), 0)
-	baseURL := strings.TrimRight(platformConfig["Url"].(string), "/") + "/"
-	ApiURL := baseURL + platformConfig["Baseapi"].(string) + platformConfig["Apiver"].(string)
+	ApiURL := gitlabAPIURL(platformConfig)
 
 	loggers.Infof("🔎 Analysis of devops platform objects ...\n")
 
@@ -843,6 +860,10 @@ func GetRepoGitLabList(platformConfig map[string]interface{}, exclusionfile stri
 	gitlabClient, err := gitlab.NewClient(platformConfig["AccessToken"].(string), gitlab.WithBaseURL(ApiURL))
 	if err != nil {
 		loggers.Fatalf("❌ Failed to create client: %v", err)
+	}
+	if err := checkToken(gitlabClient); err != nil {
+		spin.Stop()
+		return nil, err
 	}
 
 	orgs := getOrganizationsFromConfig(platformConfig)
@@ -905,7 +926,6 @@ func GetRepoGitLabList(platformConfig map[string]interface{}, exclusionfile stri
 			largestRepoBranch = branch.MainBranch
 			largesRepo = branch.RepoSlug
 		}
-		totalSize += branch.LargestSize
 	}
 
 	result.NumRepositories = len(projectBranches)

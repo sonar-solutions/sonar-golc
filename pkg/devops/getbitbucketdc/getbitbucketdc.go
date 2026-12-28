@@ -135,6 +135,16 @@ type BranchesResponse struct {
 	Start         int      `json:"start"`
 	NextPageStart int      `json:"nextPageStart"`
 }
+
+// ErrorResponse is the body Bitbucket Data Center sends with an error status.
+type ErrorResponse struct {
+	Errors []ErrorDetail `json:"errors"`
+}
+
+type ErrorDetail struct {
+	Message string `json:"message"`
+}
+
 type FileResponse struct {
 	Path          Path     `json:"path"`
 	Revision      string   `json:"revision"`
@@ -574,8 +584,8 @@ func GetProjectBitbucketList(platformConfig map[string]interface{}, exclusionFil
 	var nbRepos int
 	loggers := utils.SharedLogger()
 
-	bitbucketURLBase := platformConfig["Url"].(string)
-	bitbucketURL := fmt.Sprintf("%s%s%s/projects", platformConfig["Url"].(string), platformConfig["Baseapi"].(string), platformConfig["Apiver"].(string))
+	bitbucketURLBase := utils.ServerURL(platformConfig["Url"].(string))
+	bitbucketURL := fmt.Sprintf("%s%s%s/projects", bitbucketURLBase, platformConfig["Baseapi"].(string), platformConfig["Apiver"].(string))
 
 	loggers.Infof("🔎 Analysis of devops platform objects ...")
 
@@ -599,7 +609,7 @@ func GetProjectBitbucketList(platformConfig map[string]interface{}, exclusionFil
 
 	if len(repos) == 0 {
 		parms := ParamsReposProjectDC{
-			URL:              platformConfig["Url"].(string),
+			URL:              bitbucketURLBase,
 			BaseAPI:          platformConfig["Baseapi"].(string),
 			APIVersion:       platformConfig["Apiver"].(string),
 			AccessToken:      platformConfig["AccessToken"].(string),
@@ -614,7 +624,7 @@ func GetProjectBitbucketList(platformConfig map[string]interface{}, exclusionFil
 	} else {
 		parms := ParamsReposDC{
 			Projects:         platformConfig["Project"].(string),
-			URL:              platformConfig["Url"].(string),
+			URL:              bitbucketURLBase,
 			BaseAPI:          platformConfig["Baseapi"].(string),
 			APIVersion:       platformConfig["Apiver"].(string),
 			AccessToken:      platformConfig["AccessToken"].(string),
@@ -683,6 +693,10 @@ func determineProjectsAndRepos(platformConfig map[string]interface{}, exclusionL
 				continue
 			}
 			oneRepo, ferr := fetchOneRepos(fmt.Sprintf("%s/%s/repos/%s", bitbucketURL, project, repoName), platformConfig["AccessToken"].(string), exclusionList)
+			if errors.Is(ferr, utils.ErrTokenRejected) {
+				spin.Stop()
+				return nil, nil, ferr
+			}
 			if ferr != nil {
 				loggers.Errorf("❌ Error fetching repository <%s/%s>: %v — skipping", project, repoName, ferr)
 				continue
@@ -701,7 +715,7 @@ func determineProjectsAndRepos(platformConfig map[string]interface{}, exclusionL
 	}
 
 	if err != nil {
-		return nil, nil, fmt.Errorf("error fetching projects or repos: %v", err)
+		return nil, nil, fmt.Errorf("error fetching projects or repos: %w", err)
 	}
 	return projects, repos, nil
 }
@@ -771,7 +785,7 @@ func ifExistBranches(repoURL, accessToken string) ([]Branch, error) {
 	return branchesResp.Values, nil
 }
 
-func fetchAllProjects(baseURL string, accessToken string, exclusionList *utils.ExclusionList) ([]Project, error) {
+func fetchAllProjects(baseURL, accessToken string, exclusionList *utils.ExclusionList) ([]Project, error) {
 	var allProjects []Project
 	url := baseURL
 	for {
@@ -800,7 +814,7 @@ func fetchAllProjects(baseURL string, accessToken string, exclusionList *utils.E
 	return allProjects, nil
 }
 
-func fetchOnelProjects(url string, accessToken string, exclusionList *utils.ExclusionList) ([]Project, error) {
+func fetchOnelProjects(url, accessToken string, exclusionList *utils.ExclusionList) ([]Project, error) {
 	var allProjects []Project
 	loggers := utils.SharedLogger()
 
@@ -825,7 +839,7 @@ func fetchOnelProjects(url string, accessToken string, exclusionList *utils.Excl
 	return allProjects, nil
 }
 
-func fetchOneRepos(url string, accessToken string, exclusionList *utils.ExclusionList) ([]Repo, error) {
+func fetchOneRepos(url, accessToken string, exclusionList *utils.ExclusionList) ([]Repo, error) {
 	var allRepos []Repo
 	loggers := utils.SharedLogger()
 
@@ -857,42 +871,69 @@ func fetchOneRepos(url string, accessToken string, exclusionList *utils.Exclusio
 	return allRepos, nil
 }
 
-func fetchProjects(url string, accessToken string, isProjectResponse bool) (interface{}, error) {
-	var projectsResp interface{}
+func fetchProjects(url, accessToken string, isProjectResponse bool) (interface{}, error) {
+	var projectsResp interface{} = &Project{}
+	if isProjectResponse {
+		projectsResp = &ProjectResponse{}
+	}
+	if err := fetchJSON(url, accessToken, projectsResp); err != nil {
+		return nil, err
+	}
+
+	return projectsResp, nil
+}
+
+// fetchJSON sends an authenticated GET request and decodes the reply into result. Any
+// status other than 200 is an error. An error reply is valid JSON too, and decoding it as
+// a page of results gives an empty page that is not the last one: the caller would then
+// ask for the next page forever.
+func fetchJSON(url, accessToken string, result interface{}) error {
 	loggers := utils.SharedLogger()
 
 	req, err := http.NewRequest("GET", url, nil)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	req.Header.Set("Authorization", tokenOpt+accessToken)
 
 	loggers.Debugf("GET %s", url)
 	resp, err := utils.HTTPClient.Do(req)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer resp.Body.Close()
 	loggers.Debugf("GET %s → %s", url, resp.Status)
 
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, err
+		return err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return refusedRequestError(resp.StatusCode, body)
 	}
 
-	if isProjectResponse {
-		projectsResp = &ProjectResponse{}
-	} else {
-		projectsResp = &Project{}
+	return json.Unmarshal(body, result)
+}
+
+// refusedRequestError explains a reply other than 200, with Bitbucket's own message when
+// the reply carries one.
+func refusedRequestError(status int, body []byte) error {
+	detail := fmt.Sprintf("HTTP %d", status)
+	var reply ErrorResponse
+	if json.Unmarshal(body, &reply) == nil && len(reply.Errors) > 0 && reply.Errors[0].Message != "" {
+		detail += ": " + reply.Errors[0].Message
 	}
 
-	err = json.Unmarshal(body, &projectsResp)
-	if err != nil {
-		return nil, err
+	switch status {
+	case http.StatusUnauthorized:
+		return fmt.Errorf("%w (%s)", utils.ErrTokenRejected, detail)
+	case http.StatusForbidden:
+		return fmt.Errorf("the access token does not have the required permissions (%s)", detail)
+	case http.StatusNotFound:
+		return fmt.Errorf("not found on the server (%s)", detail)
+	default:
+		return fmt.Errorf("the server refused the request (%s)", detail)
 	}
-
-	return projectsResp, nil
-
 }
 
 func isProjectAndRepoExcluded(repoName string, exclusionList utils.ExclusionList) bool {
@@ -918,7 +959,7 @@ func isRepoExcluded(exclusionList *utils.ExclusionList, repo string) bool {
 // fetchAllRepos returns the analyzable repositories for a project along with the
 // number skipped because they are archived or excluded, so the scan summary can
 // report the full breakdown.
-func fetchAllRepos(baseURL string, accessToken string, exclusionList *utils.ExclusionList) ([]Repo, int, int, error) {
+func fetchAllRepos(baseURL, accessToken string, exclusionList *utils.ExclusionList) ([]Repo, int, int, error) {
 	var allRepos []Repo
 	var archivedCount, excludedCount int
 	loggers := utils.SharedLogger()
@@ -960,42 +1001,19 @@ func fetchAllRepos(baseURL string, accessToken string, exclusionList *utils.Excl
 	return allRepos, archivedCount, excludedCount, nil
 }
 
-func fetchRepos(url string, accessToken string, isProjectResponse bool) (interface{}, error) {
-	var reposResp interface{}
-
-	req, err := http.NewRequest("GET", url, nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Authorization", tokenOpt+accessToken)
-
-	resp, err := utils.HTTPClient.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, err
-	}
-
+func fetchRepos(url, accessToken string, isProjectResponse bool) (interface{}, error) {
+	var reposResp interface{} = &Repo{}
 	if isProjectResponse {
 		reposResp = &RepoResponse{}
-	} else {
-		reposResp = &Repo{}
 	}
-
-	err = json.Unmarshal(body, &reposResp)
-	if err != nil {
+	if err := fetchJSON(url, accessToken, reposResp); err != nil {
 		return nil, err
 	}
 
 	return reposResp, nil
-
 }
 
-func fetchAllBranches(baseURL string, accessToken string) ([]Branch, error) {
+func fetchAllBranches(baseURL, accessToken string) ([]Branch, error) {
 	var allBranches []Branch
 	url := baseURL
 	for {
@@ -1012,37 +1030,16 @@ func fetchAllBranches(baseURL string, accessToken string) ([]Branch, error) {
 	return allBranches, nil
 }
 
-func fetchBranches(url string, accessToken string) (*BranchResponse, error) {
-	loggers := utils.SharedLogger()
-	req, err := http.NewRequest("GET", url, nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Authorization", tokenOpt+accessToken)
-
-	loggers.Debugf("GET %s", url)
-	resp, err := utils.HTTPClient.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	loggers.Debugf("GET %s → %s", url, resp.Status)
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, err
-	}
-
+func fetchBranches(url, accessToken string) (*BranchResponse, error) {
 	var branchesResp BranchResponse
-	err = json.Unmarshal(body, &branchesResp)
-	if err != nil {
+	if err := fetchJSON(url, accessToken, &branchesResp); err != nil {
 		return nil, err
 	}
 
 	return &branchesResp, nil
 }
 
-func fetchFiles(url string, accessToken string) (*FileResponse, error) {
+func fetchFiles(url, accessToken string) (*FileResponse, error) {
 	req, err := http.NewRequest("GET", url, nil)
 	if err != nil {
 		return nil, err
@@ -1069,7 +1066,7 @@ func fetchFiles(url string, accessToken string) (*FileResponse, error) {
 	return &filesResp, nil
 }
 
-func fetchFileResponse(url string, accessToken string) (FileResponse, error) {
+func fetchFileResponse(url, accessToken string) (FileResponse, error) {
 	req, err := http.NewRequest("GET", url, nil)
 	if err != nil {
 		return FileResponse{}, err

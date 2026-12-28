@@ -842,6 +842,20 @@ func TestInitializeGithubClient(t *testing.T) {
 		}
 	})
 
+	t.Run("a missing trailing slash gives the same BaseURL", func(t *testing.T) {
+		cases := map[string]string{
+			"https://api.github.com":        "https://api.github.com/",
+			"https://github.enterprise.com": "https://github.enterprise.com/api/v3/",
+			"https://api.acme.ghe.com":      "https://api.acme.ghe.com/",
+		}
+		for configured, want := range cases {
+			_, client := initializeGithubClient(map[string]interface{}{"AccessToken": testToken, "Url": configured})
+			if got := client.BaseURL.String(); got != want {
+				t.Errorf("BaseURL for %q = %q, want %q", configured, got, want)
+			}
+		}
+	})
+
 	t.Run("GitHub Enterprise with api/v3 already in URL is not duplicated", func(t *testing.T) {
 		platformConfig := map[string]interface{}{
 			"AccessToken": testToken,
