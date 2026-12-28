@@ -113,7 +113,7 @@ jobs:
             CGO_ENABLED=0 GOOS=$goos GOARCH=$goarch go build -trimpath -tags=launcher -ldflags "$ldflags" -o "$out/golc-launcher$ext" golc-launcher.go golc.go
             CGO_ENABLED=0 GOOS=$goos GOARCH=$goarch go build -trimpath -tags=resultsall -ldflags "$ldflags" -o "$out/ResultsAll$ext" ResultsAll.go
 
-            cp README.md LICENSE "$out/"
+            cp README.md LICENSE NOTICE.txt "$out/"
             cp -r imgs "$out/"
             cp config_sample.json "$out/config.json"
 
