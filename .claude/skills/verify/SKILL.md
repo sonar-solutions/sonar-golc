@@ -176,8 +176,9 @@ Compare against GoLC's **headline** total, which holds JSON out to match SonarQu
   scanner what is test code and what a generator produced, so neither reaches `ncloc`.
   GoLC has no build model and cannot infer it — this is the largest structural difference,
   not a defect.
-- **Header buckets.** GoLC reports `C Header` / `C++ Header` separately; SonarQube folds
-  `.h` into `c`. Fold them before comparing or you invent 1.46M phantom lines.
+- **Infrastructure-as-code buckets.** Languages are named and grouped as in SonarQube,
+  except IaC: SonarQube reports Kubernetes, GitHub Actions, CloudFormation and the like as
+  `yaml` or `json`, GoLC under their own names. Fold them before comparing per language.
 - **`sonar.yaml.activate` and `sonar.json.activate` default to false**, and
   `sonar.cobol.file.suffixes` defaults to empty, so those analyzers count nothing until
   switched on. C# and VB.NET need SonarScanner for .NET, which builds the project.

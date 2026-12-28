@@ -65,7 +65,7 @@ func TestFolderSegmentContainsKeyword(t *testing.T) {
 }
 
 func TestCanAdd_FolderKeywords(t *testing.T) {
-	extensions := map[string]string{".go": "Golang"}
+	extensions := map[string]string{".go": "Go"}
 	a := NewAnalyzer(
 		"/repo",
 		nil,
@@ -100,7 +100,7 @@ func TestCanAdd_FolderKeywords(t *testing.T) {
 }
 
 func TestCanAdd_FileNamePatterns(t *testing.T) {
-	extensions := map[string]string{".go": "Golang", ".js": "JavaScript"}
+	extensions := map[string]string{".go": "Go", ".js": "JavaScript"}
 	a := NewAnalyzer(
 		"/repo",
 		nil,
@@ -135,7 +135,7 @@ func TestCanAdd_FileNamePatterns(t *testing.T) {
 // only a generator produces, so a hand-written file cannot collide with them.
 func TestCanAdd_GeneratedCodeDefaultPatterns(t *testing.T) {
 	extensions := map[string]string{
-		".cs": "C#", ".vb": "VB.NET", ".go": "Golang", ".py": "Python", ".cc": "C++", ".h": "C Header",
+		".cs": "C#", ".vb": "VB.NET", ".go": "Go", ".py": "Python", ".cc": "C++", ".h": "C",
 	}
 	a := NewAnalyzer(
 		"/repo",
@@ -257,7 +257,7 @@ func TestExtensionsMatchRegardlessOfCase(t *testing.T) {
 }
 
 func TestExtensionFiltersMatchRegardlessOfCase(t *testing.T) {
-	extensions := map[string]string{".js": "JavaScript", ".go": "Golang"}
+	extensions := map[string]string{".js": "JavaScript", ".go": "Go"}
 
 	excluding := NewAnalyzer("/repo", nil, map[string]bool{".JS": true}, nil, extensions, nil, nil)
 	if excluding.canAdd(filepath.Join("/repo", "app.js"), ".js") {
