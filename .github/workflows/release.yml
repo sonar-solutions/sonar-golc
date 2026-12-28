@@ -106,7 +106,10 @@ jobs:
             goarch="${target#*/}"
             ext=""
             [ "$goos" = "windows" ] && ext=".exe"
-            name="golc_ver${VERSION}_${goos}_${goarch}"
+            # Go calls it darwin; users know it as macOS.
+            os_name="$goos"
+            [[ "$goos" = "darwin" ]] && os_name="macOS"
+            name="golc_ver${VERSION}_${os_name}_${goarch}"
             out="build/$name"
             mkdir -p "$out"
 
