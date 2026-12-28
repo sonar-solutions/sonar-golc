@@ -574,8 +574,8 @@ func GetProjectBitbucketList(platformConfig map[string]interface{}, exclusionFil
 	var nbRepos int
 	loggers := utils.SharedLogger()
 
-	bitbucketURLBase := platformConfig["Url"].(string)
-	bitbucketURL := fmt.Sprintf("%s%s%s/projects", platformConfig["Url"].(string), platformConfig["Baseapi"].(string), platformConfig["Apiver"].(string))
+	bitbucketURLBase := utils.ServerURL(platformConfig["Url"].(string))
+	bitbucketURL := fmt.Sprintf("%s%s%s/projects", bitbucketURLBase, platformConfig["Baseapi"].(string), platformConfig["Apiver"].(string))
 
 	loggers.Infof("🔎 Analysis of devops platform objects ...")
 
@@ -599,7 +599,7 @@ func GetProjectBitbucketList(platformConfig map[string]interface{}, exclusionFil
 
 	if len(repos) == 0 {
 		parms := ParamsReposProjectDC{
-			URL:              platformConfig["Url"].(string),
+			URL:              bitbucketURLBase,
 			BaseAPI:          platformConfig["Baseapi"].(string),
 			APIVersion:       platformConfig["Apiver"].(string),
 			AccessToken:      platformConfig["AccessToken"].(string),
@@ -614,7 +614,7 @@ func GetProjectBitbucketList(platformConfig map[string]interface{}, exclusionFil
 	} else {
 		parms := ParamsReposDC{
 			Projects:         platformConfig["Project"].(string),
-			URL:              platformConfig["Url"].(string),
+			URL:              bitbucketURLBase,
 			BaseAPI:          platformConfig["Baseapi"].(string),
 			APIVersion:       platformConfig["Apiver"].(string),
 			AccessToken:      platformConfig["AccessToken"].(string),

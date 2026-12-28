@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"testing"
 	"time"
 
@@ -535,5 +536,54 @@ func TestDetermineProjectsAndRepos_ExcludedRepoSkipped(t *testing.T) {
 	}
 	if len(repos) != 1 || repos[0].Slug != "repo2" {
 		t.Fatalf("expected only repo2, got %+v", repos)
+	}
+}
+
+// TestGetProjectBitbucketListServerURLSlash lists a repository through every API call of
+// the default flow, with the server URL written with and without its trailing slash. The
+// fake server only answers well-formed paths, so one badly joined URL loses the repository.
+func TestGetProjectBitbucketListServerURLSlash(t *testing.T) {
+	t.Chdir(t.TempDir())
+	if err := os.MkdirAll("Results/config", 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, contextPath := range []string{"", "/bitbucket"} {
+		api := contextPath + "/rest/api/1.0/projects"
+		answers := map[string]string{
+			api:                              `{"isLastPage":true,"values":[{"key":"PRJ","name":"Project"}]}`,
+			api + "/PRJ/repos":               `{"isLastPage":true,"values":[{"slug":"repo","name":"repo"}]}`,
+			api + "/PRJ/repos/repo":          `{"slug":"repo","name":"repo"}`,
+			api + "/PRJ/repos/repo/branches": `{"isLastPage":true,"values":[{"displayId":"main","isDefault":true}]}`,
+			api + "/PRJ/repos/repo/browse":   `{"isLastPage":true,"children":{"size":1,"values":[{"path":{"components":["a.go"],"name":"a.go"},"type":"FILE","size":42}]}}`,
+		}
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			answer, ok := answers[r.URL.Path]
+			if !ok {
+				http.NotFound(w, r)
+				return
+			}
+			fmt.Fprint(w, answer)
+		}))
+		defer srv.Close()
+
+		for _, slash := range []string{"", "/"} {
+			for _, selection := range [][2]string{{"", ""}, {"PRJ", "repo"}} {
+				serverURL := srv.URL + contextPath + slash
+				t.Run(fmt.Sprintf("%s%s project=%q", contextPath, slash, selection[0]), func(t *testing.T) {
+					got, err := GetProjectBitbucketList(map[string]interface{}{
+						"Url": serverURL, "Baseapi": "rest/api/", "Apiver": "1.0", "AccessToken": "token",
+						"Organization": "org", "Project": selection[0], "Repos": selection[1],
+						"Branch": "", "DefaultBranch": true,
+					}, "0")
+					if err != nil {
+						t.Fatalf("listing %s: %v", serverURL, err)
+					}
+					if len(got) != 1 || got[0].RepoSlug != "repo" || got[0].MainBranch != "main" {
+						t.Errorf("listing %s = %+v, want the one repository on main", serverURL, got)
+					}
+				})
+			}
+		}
 	}
 }

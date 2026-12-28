@@ -215,6 +215,19 @@ func getProjectByName(ctx context.Context, coreClient core.Client, projectName s
 	return []core.TeamProjectReference{projectReference}, excludedCount, nil
 }
 
+// azureAPIURL joins the server URL and collection with exactly one slash, whether or not
+// the user typed a trailing slash on the Server URL. Without this, a URL like
+// "https://host.example.com" and collection "DefaultCollection" concatenate into
+// the bogus host "host.example.comDefaultCollection".
+func azureAPIURL(platformConfig map[string]interface{}) string {
+	apiURL := strings.TrimRight(platformConfig["Url"].(string), "/")
+	if org := strings.Trim(platformConfig["Organization"].(string), "/"); org != "" {
+		apiURL += "/" + org
+	}
+
+	return apiURL
+}
+
 func GetRepoAzureList(platformConfig map[string]interface{}, exclusionFile string) ([]ProjectBranch, error) {
 
 	var importantBranches []ProjectBranch
@@ -225,14 +238,7 @@ func GetRepoAzureList(platformConfig map[string]interface{}, exclusionFile strin
 	var err error
 	loggers := utils.SharedLogger()
 
-	// Join the server URL and collection with exactly one slash, whether or not the
-	// user typed a trailing slash on the Server URL. Without this, a URL like
-	// "https://host.example.com" and collection "DefaultCollection" concatenate into
-	// the bogus host "host.example.comDefaultCollection".
-	ApiURL := strings.TrimRight(platformConfig["Url"].(string), "/")
-	if org := strings.Trim(platformConfig["Organization"].(string), "/"); org != "" {
-		ApiURL += "/" + org
-	}
+	ApiURL := azureAPIURL(platformConfig)
 
 	loggers.Infof("🔎 Analysis of devops platform objects ...\n")
 

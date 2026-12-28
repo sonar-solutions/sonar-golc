@@ -1105,3 +1105,12 @@ func TestNonDefaultSpecificProjectAllBranches(t *testing.T) {
 		t.Fatalf("nonDefaultSpecificProjectAllBranches unexpected: %+v total=%d", branches, total)
 	}
 }
+
+func TestGitlabAPIURLWithAndWithoutTrailingSlash(t *testing.T) {
+	for _, serverURL := range []string{"https://gitlab.example.com", "https://gitlab.example.com/"} {
+		cfg := map[string]interface{}{"Url": serverURL, "Baseapi": "api/", "Apiver": "v4"}
+		if got, want := gitlabAPIURL(cfg), "https://gitlab.example.com/api/v4"; got != want {
+			t.Errorf("gitlabAPIURL(%q) = %q, want %q", serverURL, got, want)
+		}
+	}
+}

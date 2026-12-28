@@ -103,7 +103,7 @@ for it directly only to reproduce an engine bug without HTTP in the way; it read
 |---|---|
 | `Github`, `GithubEnterprise` | GHE also needs `Url`; `Baseapi` is derived from it |
 | `Gitlab` | `Organization` is a comma-separated list of group slugs, blank to auto-discover |
-| `BitBucket`, `BitBucketSRV` | Cloud takes `Workspace`; DC takes `Url` + `Protocol` |
+| `BitBucket`, `BitBucketSRV` | Cloud takes `Workspace`; DC takes `Url` |
 | `Azure`, `AzureServer` | both accept `Project` and `Repos` |
 | `File` | scans `Directory` locally — no credentials, the fastest way to check report plumbing |
 

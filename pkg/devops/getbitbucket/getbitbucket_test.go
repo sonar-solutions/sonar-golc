@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 
@@ -657,5 +658,36 @@ func TestListReposForProject_SingleReposArchived(t *testing.T) {
 	}
 	if len(repos) != 0 {
 		t.Errorf("expected 0 repos, got %d", len(repos))
+	}
+}
+
+// TestGetProjectBitbucketListCloudURLSlash checks that a config.json whose Url lost its
+// trailing slash still reaches the API.
+func TestGetProjectBitbucketListCloudURLSlash(t *testing.T) {
+	t.Chdir(t.TempDir())
+	if err := os.MkdirAll("Results/config", 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, slash := range []string{"", "/"} {
+		var requested []string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			requested = append(requested, r.URL.Path)
+			fmt.Fprint(w, `{"values":[]}`)
+		}))
+
+		_, err := GetProjectBitbucketListCloud(map[string]interface{}{
+			"Url": srv.URL + slash, "Baseapi": "bitbucket.org", "Apiver": "2.0", "AccessToken": "token",
+			"Users": "", "Workspace": "ws", "Organization": "ws", "Project": "", "Repos": "",
+			"Branch": "", "DefaultBranch": true, "Stats": false, "Period": float64(-1),
+		}, "0")
+		srv.Close()
+
+		if err != nil {
+			t.Errorf("listing with slash %q: %v", slash, err)
+		}
+		if len(requested) == 0 || requested[0] != "/2.0/workspaces/ws/projects" {
+			t.Errorf("requests with slash %q = %v, want /2.0/workspaces/ws/projects first", slash, requested)
+		}
 	}
 }

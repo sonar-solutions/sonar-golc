@@ -807,6 +807,12 @@ func handleNonDefaultBranchCase(ctx nonDefaultCtx) ([]ProjectBranch, int) {
 	}
 }
 
+// gitlabAPIURL builds the REST API address from the configured server URL, with or without
+// a trailing slash.
+func gitlabAPIURL(platformConfig map[string]interface{}) string {
+	return utils.ServerURL(platformConfig["Url"].(string)) + platformConfig["Baseapi"].(string) + platformConfig["Apiver"].(string)
+}
+
 func GetRepoGitLabList(platformConfig map[string]interface{}, exclusionfile string) ([]ProjectBranch, error) {
 
 	var projectBranches []ProjectBranch
@@ -823,8 +829,7 @@ func GetRepoGitLabList(platformConfig map[string]interface{}, exclusionfile stri
 	// Calculating the period
 	until := time.Now()
 	since := until.AddDate(0, int(platformConfig["Period"].(float64)), 0)
-	baseURL := strings.TrimRight(platformConfig["Url"].(string), "/") + "/"
-	ApiURL := baseURL + platformConfig["Baseapi"].(string) + platformConfig["Apiver"].(string)
+	ApiURL := gitlabAPIURL(platformConfig)
 
 	loggers.Infof("🔎 Analysis of devops platform objects ...\n")
 

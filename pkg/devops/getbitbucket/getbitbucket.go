@@ -185,7 +185,7 @@ func GetProjectBitbucketListCloud(platformConfig map[string]interface{}, exclusi
 
 	project := platformConfig["Project"].(string)
 	repos := platformConfig["Repos"].(string)
-	bitbucketURLBase := fmt.Sprintf("%s%s/", platformConfig["Url"].(string), platformConfig["Apiver"].(string))
+	bitbucketURLBase := fmt.Sprintf("%s%s/", utils.ServerURL(platformConfig["Url"].(string)), platformConfig["Apiver"].(string))
 
 	projects, exludedprojects, err = getProjectsToAnalyse(platformConfig["Workspace"].(string), project, repos, accessToken, users, bitbucketURLBase, exclusionList)
 	if err != nil {

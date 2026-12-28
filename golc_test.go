@@ -1142,14 +1142,17 @@ func TestAzureCloneURL(t *testing.T) {
 // username or token in the URL would bring back the Basic-auth failures for
 // project/repository tokens and for tokens containing "/".
 func TestBitbucketDCCloneURLCarriesNoCredentials(t *testing.T) {
-	got := bitbucketDCCloneURL("https", "bitbucket.example.com/", "PRJ", "my-repo")
-	if want := "https://bitbucket.example.com/scm/PRJ/my-repo.git"; got != want {
-		t.Errorf("bitbucketDCCloneURL = %q, want %q", got, want)
+	// The scheme and any context path come from the server URL, which works with and
+	// without its trailing slash.
+	cases := map[string]string{
+		"https://bitbucket.example.com/": "https://bitbucket.example.com/scm/PRJ/my-repo.git",
+		"https://bitbucket.example.com":  "https://bitbucket.example.com/scm/PRJ/my-repo.git",
+		"http://host:7990/bitbucket/":    "http://host:7990/bitbucket/scm/PRJ/my-repo.git",
+		"http://host:7990/bitbucket":     "http://host:7990/bitbucket/scm/PRJ/my-repo.git",
 	}
-
-	// A context path (server under /bitbucket/) is kept.
-	got = bitbucketDCCloneURL("http", "host:7990/bitbucket/", "PRJ", "r")
-	if want := "http://host:7990/bitbucket/scm/PRJ/r.git"; got != want {
-		t.Errorf("bitbucketDCCloneURL with context path = %q, want %q", got, want)
+	for serverURL, want := range cases {
+		if got := bitbucketDCCloneURL(serverURL, "PRJ", "my-repo"); got != want {
+			t.Errorf("bitbucketDCCloneURL(%q) = %q, want %q", serverURL, got, want)
+		}
 	}
 }
