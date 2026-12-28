@@ -11,10 +11,13 @@ CMD=$(pwd)
 build_platform() {
   local GOARCH="$1"
   local GOOS="$2"
+  # Go calls it darwin; users know it as macOS.
+  local os_name="$GOOS"
+  [[ "$GOOS" = "darwin" ]] && os_name="macOS"
 
   export GOARCH GOOS
-  export DEST=${BUILD_PATH%/}/${RELEASE_NUMBER}/${GOARCH}/${GOOS}/golc_${RELEASE_NUMBER}_${GOOS}_${GOARCH}
-  export FILE_DEST=golc_${RELEASE_NUMBER}_${GOOS}_${GOARCH}
+  export DEST=${BUILD_PATH%/}/${RELEASE_NUMBER}/${GOARCH}/${GOOS}/golc_${RELEASE_NUMBER}_${os_name}_${GOARCH}
+  export FILE_DEST=golc_${RELEASE_NUMBER}_${os_name}_${GOARCH}
 
   mkdir -p "$DEST"
 
