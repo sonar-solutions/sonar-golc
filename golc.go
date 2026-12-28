@@ -442,9 +442,23 @@ const (
 	repoSkipped  = 0
 )
 
+// The steps a repository or folder goes through. The web UI reads them from the log lines
+// logRepoStep writes, to show what is in progress (see reRepoStep in golc-launcher.go).
+const (
+	stepCloning   = "Cloning"
+	stepCounting  = "Counting"
+	stepReporting = "Reporting"
+	stepSkipped   = "Skipped"
+)
+
+// logRepoStep announces the step a repository or folder has reached. name must be the one
+// its "has been analyzed" line uses, which is what takes it off the in-progress list.
+func logRepoStep(step, name string) {
+	logger.Infof("\t⏳ %s <%s>", step, name)
+}
+
 func AnalyseReposList(DestinationResult string, platformConfig map[string]interface{}, repolist interface{}, analyseRepoFunc func(project interface{}, DestinationResult string, platformConfig map[string]interface{}, spin *spinner.Spinner, results chan int, count *atomic.Int64)) (cpt int) {
 	//fmt.Print("\n🔎 Analysis of Repos ...\n")
-	logger.Infof("🔎 Analysis of Repos ...\n")
 
 	spin := spinner.New(spinner.CharSets[35], 100*time.Millisecond)
 	spin.Color("green", "bold")
@@ -452,6 +466,7 @@ func AnalyseReposList(DestinationResult string, platformConfig map[string]interf
 
 	repos := repolist.([]interface{})
 	total := len(repos)
+	logger.Infof("🔎 Analysis of Repos (%d) ...\n", total)
 
 	// Reset the per-run skip recorder so a re-run does not inherit stale entries.
 	skipped.reset()
@@ -1105,6 +1120,8 @@ func performRepoAnalysis(params RepoParams, DestinationResult string, spin *spin
 	// (GitLab group names, repo slugs, branch names like feat_xyz), so the parser in
 	// pkg/reporter/pdf can recover all three fields unambiguously.
 	outputFileName := fmt.Sprintf("Result_%s__%s__%s", params.ProjectKey, params.RepoSlug, params.MainBranch)
+	// Two projects can hold a repository of the same name, so the project is part of it.
+	name := params.ProjectKey + "/" + params.RepoSlug
 	golocParams := goloc.Params{
 		Path:              params.PathToScan,
 		ByFile:            opts.ResultByFile,
@@ -1148,12 +1165,14 @@ func performRepoAnalysis(params RepoParams, DestinationResult string, spin *spin
 			Branch:     params.MainBranch,
 			Reason:     utils.CondenseHTMLError(reason),
 		})
+		logRepoStep(stepSkipped, name)
 	}
 
 	MessB := fmt.Sprintf("   Extracting files from repo : %s ", params.RepoSlug)
 	spin.Suffix = MessB
 	spin.Start()
 
+	logRepoStep(stepCloning, name)
 	gc, err := goloc.NewGCloc(golocParams, assets.Languages)
 	if err != nil {
 		spin.Stop()
@@ -1181,6 +1200,7 @@ func performRepoAnalysis(params RepoParams, DestinationResult string, spin *spin
 		//gc.Run()
 		//count.Add(1)
 
+		logRepoStep(stepCounting, name)
 		if opts.ResultAll {
 
 			if err := gc.Run(); err != nil {
@@ -1193,6 +1213,7 @@ func performRepoAnalysis(params RepoParams, DestinationResult string, spin *spin
 			}
 
 			// Second call to Run with ByFile = false
+			logRepoStep(stepReporting, name)
 			golocParams.ByFile = false
 			golocParams.Cloned = true
 			golocParams.Repopath = gc.Repopath
@@ -1232,7 +1253,7 @@ func performRepoAnalysis(params RepoParams, DestinationResult string, spin *spin
 		// so it runs on success and on every early-return error path alike.
 		golocParams.Cloned = false
 		spin.Stop()
-		logger.Infof("\r\t\t\t\t✅ %d The repository <%s> has been analyzed\n", count.Add(1), params.RepoSlug)
+		logger.Infof("\r\t\t\t\t✅ %d The repository <%s> has been analyzed\n", count.Add(1), name)
 		// Send result through channel
 		results <- repoAnalysed
 	}
@@ -1361,6 +1382,7 @@ func analyseDirectory(dir utils.FileModeDir, opts analysisOptions, destDir strin
 	gc, err := goloc.NewGCloc(params, assets.Languages)
 	if err != nil {
 		logger.Errorf(errorMessageRepo+"%v", err)
+		logRepoStep(stepSkipped, dir.Name)
 		return
 	}
 
@@ -1377,14 +1399,16 @@ func analyseDirectory(dir utils.FileModeDir, opts analysisOptions, destDir strin
 	}
 
 	if err := runGlocPasses(gc, params, opts.ResultAll); err != nil {
+		logRepoStep(stepSkipped, dir.Name)
 		return
 	}
 
-	logger.Infof("\t✅ %d The directory <%s> has been analyzed\n", count.Add(1), dir.Path)
+	logger.Infof("\t✅ %d The directory <%s> has been analyzed\n", count.Add(1), dir.Name)
 }
 
 // runGlocPasses executes either a dual-pass (ResultAll) or single-pass analysis.
 func runGlocPasses(gc *goloc.GCloc, params goloc.Params, ResultAll bool) error {
+	logRepoStep(stepCounting, params.Name)
 	if !ResultAll {
 		if err := gc.Run(); err != nil {
 			fmt.Print("\n")
@@ -1402,6 +1426,7 @@ func runGlocPasses(gc *goloc.GCloc, params goloc.Params, ResultAll bool) error {
 	}
 
 	// Second run: bylanguage report
+	logRepoStep(stepReporting, params.Name)
 	params.ByFile = false
 	params.Cloned = true
 	params.Repopath = gc.Repopath
@@ -1424,7 +1449,7 @@ func runGlocPasses(gc *goloc.GCloc, params goloc.Params, ResultAll bool) error {
 // AnalyseReposListFile analyses each directory concurrently. opts.ExcludePaths holds the
 // File platform's file-exclusion list.
 func AnalyseReposListFile(Listdirectorie []utils.FileModeDir, opts analysisOptions, destDir string) {
-	logger.Infof("🔎 Analysis of Directories ...\n")
+	logger.Infof("🔎 Analysis of Directories (%d) ...\n", len(Listdirectorie))
 
 	var wg sync.WaitGroup
 	wg.Add(len(Listdirectorie))

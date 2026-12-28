@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -29,6 +30,13 @@ import (
 
 //go:embed all:dist
 var distFS embed.FS
+
+// The launcher page shares its styles with the results pages, through shared.html.
+//
+//go:embed templates/launcher.html templates/shared.html
+var launcherTemplates embed.FS
+
+var launcherPage = template.Must(template.ParseFS(launcherTemplates, "templates/*.html"))
 
 var launcherPort = getEnvPortWithLegacy("GOLC_PORT", "GOLC_WEBUI_PORT", 8091)
 var resultsAllPort = getEnvPort("GOLC_RESULTS_PORT", 8090)
@@ -81,13 +89,33 @@ type ProgressEvent struct {
 	Pct     int    `json:"pct"`
 }
 
+// repoProgress is a repository or folder being analyzed, and the step it has reached.
+type repoProgress struct {
+	name    string
+	step    string
+	started time.Time
+}
+
+// scanProgress is what the log lines say about the scan so far.
+type scanProgress struct {
+	phase    Phase
+	label    string
+	current  int // done, whether counted or skipped
+	total    int
+	skipped  int
+	pctFloor int            // progress bar never moves backward
+	active   []repoProgress // in the order they started
+	recent   []string       // last ones counted, newest first
+}
+
 type AppState struct {
-	mu          sync.RWMutex
+	mu sync.RWMutex
+	scanProgress
 	running     bool
-	phase       Phase
-	current     int
-	total       int
-	pctFloor    int // progress bar never moves backward
+	stopped     bool // by the user, so it did not fail
+	platform    string
+	startedAt   time.Time
+	finishedAt  time.Time
 	errMsg      string
 	eventBuf    []ProgressEvent
 	clients     []chan ProgressEvent
@@ -96,16 +124,16 @@ type AppState struct {
 	resultsPort int // port the current ResultsAll instance is bound to
 }
 
-var appState = &AppState{phase: PhaseIdle}
+var appState = &AppState{scanProgress: scanProgress{phase: PhaseIdle}}
 
 func (s *AppState) reset() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.scanProgress = scanProgress{phase: PhaseIdle}
 	s.running = false
-	s.phase = PhaseIdle
-	s.current = 0
-	s.total = 0
-	s.pctFloor = 0
+	s.stopped = false
+	s.platform = ""
+	s.startedAt, s.finishedAt = time.Time{}, time.Time{}
 	s.errMsg = ""
 	s.eventBuf = nil
 }
@@ -332,6 +360,13 @@ var (
 
 	reAnalyzed = regexp.MustCompile(`(?i)(?:The repository|directory) <([^>]+)> has been analyzed`)
 
+	// The number of repositories or folders about to be analyzed, from the line that
+	// starts the analysis: "Analysis of Repos (124) ..."
+	reAnalysisStart = regexp.MustCompile(`Analysis of (?:Repos|Directories)(?: \((\d+)\))?`)
+
+	// The step a repository or folder has reached, written by logRepoStep in golc.go.
+	reRepoStep = regexp.MustCompile(`(` + stepCloning + `|` + stepCounting + `|` + stepReporting + `|` + stepSkipped + `) <([^>]+)>`)
+
 	// Matches per-repo discovery lines across all platforms, capturing multi-word names.
 	//   GitHub/BB:  "Repo: name - Targeted/Number of branches:"
 	//   BB DC:      "Repo: <name> - Number of branches:"
@@ -363,7 +398,7 @@ func extractGroupMatch(re *regexp.Regexp, s string, group int) string {
 	return ""
 }
 
-func applyPerProjectRepoCount(clean string, st *AppState, ev *ProgressEvent) {
+func applyPerProjectRepoCount(clean string, st *scanProgress, ev *ProgressEvent) {
 	if n, ok := parseIntMatch(rePerProjectRepoCount, clean, 1); ok {
 		st.total += n
 	}
@@ -372,7 +407,7 @@ func applyPerProjectRepoCount(clean string, st *AppState, ev *ProgressEvent) {
 	ev.Label = fmt.Sprintf(labelIdentifyingFmt, st.current, st.total)
 }
 
-func applyGitLabGroupCount(clean string, st *AppState, ev *ProgressEvent) {
+func applyGitLabGroupCount(clean string, st *scanProgress, ev *ProgressEvent) {
 	if n, ok := parseIntMatch(reGitLabGroup, clean, 2); ok {
 		st.total += n
 	}
@@ -381,7 +416,7 @@ func applyGitLabGroupCount(clean string, st *AppState, ev *ProgressEvent) {
 	ev.Label = fmt.Sprintf(labelIdentifyingFmt, st.current, st.total)
 }
 
-func applyRepoDiscovery(clean string, st *AppState, ev *ProgressEvent) {
+func applyRepoDiscovery(clean string, st *scanProgress, ev *ProgressEvent) {
 	st.current++
 	repo := extractGroupMatch(reRepoDiscover, clean, 1)
 	ev.Type = "progress"
@@ -393,20 +428,51 @@ func applyRepoDiscovery(clean string, st *AppState, ev *ProgressEvent) {
 	}
 }
 
-func applyRepoAnalyzed(clean string, st *AppState, ev *ProgressEvent) {
+func applyRepoAnalyzed(clean string, st *scanProgress, ev *ProgressEvent) {
 	st.current++
 	repo := extractGroupMatch(reAnalyzed, clean, 1)
 	ev.Type = "progress"
 	ev.Message = normalizeLogMessage(clean)
+	st.finish(repo)
 	if repo != "" {
+		st.recent = append([]string{repo}, st.recent[:min(len(st.recent), maxRecentRepos-1)]...)
 		ev.Label = fmt.Sprintf("Counting lines of code: %s (%d/%d)", repo, st.current, st.total)
 	} else {
 		ev.Label = fmt.Sprintf("Counting lines of code (%d/%d)", st.current, st.total)
 	}
 }
 
+// maxRecentRepos is how many of the last repositories counted the page names.
+const maxRecentRepos = 3
+
+// finish takes a repository off the in-progress list.
+func (st *scanProgress) finish(name string) {
+	st.active = slices.DeleteFunc(slices.Clone(st.active), func(r repoProgress) bool { return r.name == name })
+}
+
+// applyRepoStep records the step a repository has reached. The lists are replaced rather
+// than changed in place, because the status handler may be reading them.
+func applyRepoStep(clean string, st *scanProgress, ev *ProgressEvent) {
+	step, name := extractGroupMatch(reRepoStep, clean, 1), extractGroupMatch(reRepoStep, clean, 2)
+	ev.Type = "progress"
+	ev.Message = normalizeLogMessage(clean)
+	if step == stepSkipped {
+		st.finish(name)
+		st.current++
+		st.skipped++
+		return
+	}
+	active := slices.Clone(st.active)
+	if i := slices.IndexFunc(active, func(r repoProgress) bool { return r.name == name }); i >= 0 {
+		active[i].step = step
+	} else {
+		active = append(active, repoProgress{name: name, step: step, started: time.Now()})
+	}
+	st.active = active
+}
+
 // applyIdentifyPhaseUpdate handles all sub-cases within the PhaseIdentify stage.
-func applyIdentifyPhaseUpdate(clean string, st *AppState, ev *ProgressEvent) {
+func applyIdentifyPhaseUpdate(clean string, st *scanProgress, ev *ProgressEvent) {
 	switch {
 	case reProjectFound.MatchString(clean):
 		// Azure/Bitbucket: project count line resets running repo total.
@@ -439,18 +505,20 @@ func applyIdentifyPhaseUpdate(clean string, st *AppState, ev *ProgressEvent) {
 // IMPORTANT: phase-transition cases must come BEFORE the catch-all
 // "case st.phase == PhaseIdentify" so that lines arriving while in
 // PhaseIdentify (e.g. "Analysis of Repos") can still trigger a transition.
-func applyProgressCase(clean string, st *AppState, ev *ProgressEvent) {
+func applyProgressCase(clean string, st *scanProgress, ev *ProgressEvent) {
 	switch {
 	// ── Phase entry / transition — checked first regardless of current phase ──
-	case strings.Contains(clean, "Analysis of devops platform objects") ||
-		strings.Contains(clean, "Analysis of Directories"):
+	case strings.Contains(clean, "Analysis of devops platform objects"):
 		st.phase = PhaseIdentify
 		ev.Type = "progress"
 		ev.Message = normalizeLogMessage(clean)
 		ev.Label = "Identifying repositories..."
-	case strings.Contains(clean, "Analysis of Repos"):
+	case reAnalysisStart.MatchString(clean):
 		st.phase = PhaseAnalyzing
 		st.current = 0
+		if n, ok := parseIntMatch(reAnalysisStart, clean, 1); ok {
+			st.total = n
+		}
 		ev.Type = "progress"
 		ev.Message = normalizeLogMessage(clean)
 		ev.Label = "Counting lines of code..."
@@ -468,10 +536,12 @@ func applyProgressCase(clean string, st *AppState, ev *ProgressEvent) {
 		applyIdentifyPhaseUpdate(clean, st, ev)
 	case reAnalyzed.MatchString(clean):
 		applyRepoAnalyzed(clean, st, ev)
+	case reRepoStep.MatchString(clean):
+		applyRepoStep(clean, st, ev)
 	}
 }
 
-func parseProgress(line string, st *AppState) *ProgressEvent {
+func parseProgress(line string, st *scanProgress) *ProgressEvent {
 	clean := stripANSI(line)
 	ev := &ProgressEvent{Type: "log", Message: normalizeLogMessage(clean), Phase: st.phase}
 	applyProgressCase(clean, st, ev)
@@ -482,11 +552,14 @@ func parseProgress(line string, st *AppState) *ProgressEvent {
 	if pct > st.pctFloor {
 		st.pctFloor = pct
 	}
+	if ev.Label != "" {
+		st.label = ev.Label
+	}
 	ev.Pct = st.pctFloor
 	return ev
 }
 
-func calcPct(st *AppState) int {
+func calcPct(st *scanProgress) int {
 	round := func(f float64) int { return int(math.Round(f)) }
 	switch st.phase {
 	case PhaseIdle:
@@ -774,7 +847,7 @@ func runAnalysis(platformKey string) {
 	})
 
 	// Local parse state
-	parseState := &AppState{phase: PhaseIdentify}
+	parseState := &scanProgress{phase: PhaseIdentify}
 	var lastLine string
 
 	// Read using raw chunks split on \r or \n so the spinner's \r-terminated
@@ -784,10 +857,7 @@ func runAnalysis(platformKey string) {
 		lastLine = line
 		ev := parseProgress(line, parseState)
 		appState.mu.Lock()
-		appState.phase = parseState.phase
-		appState.current = parseState.current
-		appState.total = parseState.total
-		appState.pctFloor = parseState.pctFloor
+		appState.scanProgress = *parseState
 		appState.mu.Unlock()
 		// Drop spinner animation frames (type="log" from non-logrus lines).
 		// Progress/complete/error events are always forwarded.
@@ -801,14 +871,19 @@ func runAnalysis(platformKey string) {
 
 	appState.mu.Lock()
 	appState.running = false
+	appState.finishedAt = time.Now()
 	appState.golcCmd = nil
 	if exitErr != nil && parseState.phase != PhaseComplete {
+		reason := failureReason(lastLine)
 		appState.phase = PhaseError
-		appState.errMsg = exitErr.Error()
+		appState.errMsg = reason
 		appState.mu.Unlock()
+		if reason == "" {
+			reason = exitErr.Error()
+		}
 		appState.broadcast(ProgressEvent{
 			Type:    "error",
-			Message: failureMessage(lastLine, exitErr),
+			Message: "Analysis failed: " + reason,
 			Phase:   PhaseError,
 			Pct:     100,
 		})
@@ -817,41 +892,31 @@ func runAnalysis(platformKey string) {
 		appState.mu.Unlock()
 		appState.broadcast(ProgressEvent{
 			Type:    "complete",
-			Message: "Analysis complete. Click 'View Results' to open the dashboard.",
+			Message: "Analysis complete. Click 'View results' to open the dashboard.",
 			Phase:   PhaseComplete,
 			Pct:     100,
 		})
 	}
 }
 
-// failureMessage explains a failed analysis. When the last line GoLC printed is
+// failureReason explains a failed analysis. When the last line GoLC printed is
 // an ERROR or FATAL log line ("[2026-12-07 10:00:00] ERROR ❌ <reason>"), that reason is
-// why GoLC stopped, so it is shown instead of the bare exit status. Anything
-// else printed last (a crash trace, an info line) keeps the exit status, since
-// an earlier, unrelated error line would be misleading.
-func failureMessage(lastLine string, exitErr error) string {
+// why GoLC stopped. Anything else printed last (a crash trace, an info line) gives no
+// reason, since an earlier, unrelated error line would be misleading.
+func failureReason(lastLine string) string {
 	line := stripANSI(lastLine)
 	_, reason, ok := strings.Cut(line, "] ERROR ")
 	if !ok {
-		_, reason, ok = strings.Cut(line, "] FATAL ")
+		_, reason, _ = strings.Cut(line, "] FATAL ")
 	}
-	reason = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(reason), "❌"))
-	if !ok || reason == "" {
-		return "Analysis failed: " + exitErr.Error()
-	}
-	return "Analysis failed: " + reason
+	return strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(reason), "❌"))
 }
 
 // ─── HTTP handlers ────────────────────────────────────────────────────────────
 
 func handleIndex(w http.ResponseWriter, r *http.Request) {
-	tmpl, err := template.New("ui").Parse(htmlTemplate)
-	if err != nil {
-		http.Error(w, "template error: "+err.Error(), 500)
-		return
-	}
 	w.Header().Set(contentTypeHeader, "text/html; charset=utf-8")
-	_ = tmpl.Execute(w, map[string]interface{}{"ResultsAllPort": utils.ResultsPublicPort(resultsAllPort)})
+	_ = launcherPage.ExecuteTemplate(w, "launcher.html", map[string]interface{}{"ResultsAllPort": utils.ResultsPublicPort(resultsAllPort)})
 }
 
 func handleGetConfig(w http.ResponseWriter, r *http.Request) {
@@ -908,6 +973,8 @@ func handleRun(w http.ResponseWriter, r *http.Request) {
 	appState.reset()
 	appState.mu.Lock()
 	appState.running = true
+	appState.platform = req.Platform
+	appState.startedAt = time.Now()
 	appState.phase = PhaseIdentify
 	appState.mu.Unlock()
 
@@ -966,17 +1033,88 @@ func handleEvents(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// maxActiveRepos caps the repositories the page lists as in progress. Folders are all
+// analyzed at once, so there can be hundreds.
+const maxActiveRepos = 10
+
+type activeRepo struct {
+	Name      string `json:"name"`
+	Step      string `json:"step"`
+	ElapsedMs int64  `json:"elapsedMs"`
+}
+
+type statusResponse struct {
+	Platform    string       `json:"platform"`
+	Running     bool         `json:"running"`
+	Stopped     bool         `json:"stopped"`
+	Phase       Phase        `json:"phase"`
+	Label       string       `json:"label"`
+	Current     int          `json:"current"`
+	Total       int          `json:"total"`
+	Skipped     int          `json:"skipped"`
+	Pct         int          `json:"pct"`
+	Error       string       `json:"error"`
+	ElapsedMs   int64        `json:"elapsedMs"`
+	Active      []activeRepo `json:"active"` // longest running first
+	ActiveTotal int          `json:"activeTotal"`
+	Recent      []string     `json:"recent"`
+}
+
+// handleStatus is what the page follows a scan with. Times are sent as elapsed, because
+// the browser's clock need not agree with this machine's.
 func handleStatus(w http.ResponseWriter, r *http.Request) {
 	appState.mu.RLock()
 	defer appState.mu.RUnlock()
+
+	now := time.Now()
+	resp := statusResponse{
+		Platform:    appState.platform,
+		Running:     appState.running,
+		Stopped:     appState.stopped,
+		Phase:       appState.phase,
+		Label:       appState.label,
+		Current:     appState.current,
+		Total:       appState.total,
+		Skipped:     appState.skipped,
+		Pct:         calcPct(&appState.scanProgress),
+		Error:       appState.errMsg,
+		Active:      []activeRepo{},
+		ActiveTotal: len(appState.active),
+		Recent:      appState.recent,
+	}
+	if !appState.startedAt.IsZero() {
+		end := now
+		if !appState.finishedAt.IsZero() {
+			end = appState.finishedAt
+		}
+		resp.ElapsedMs = end.Sub(appState.startedAt).Milliseconds()
+	}
+	for _, repo := range appState.active[:min(len(appState.active), maxActiveRepos)] {
+		resp.Active = append(resp.Active, activeRepo{repo.name, repo.step, now.Sub(repo.started).Milliseconds()})
+	}
+
 	w.Header().Set(contentTypeHeader, contentTypeJSON)
-	_ = json.NewEncoder(w).Encode(map[string]interface{}{
-		"running": appState.running,
-		"phase":   appState.phase,
-		"current": appState.current,
-		"total":   appState.total,
-		"pct":     calcPct(appState),
-		"error":   appState.errMsg,
+	_ = json.NewEncoder(w).Encode(resp)
+}
+
+type summaryResponse struct {
+	LinesOfCode  string              `json:"linesOfCode"`
+	Repositories int                 `json:"repositories"`
+	Skipped      []utils.SkippedRepo `json:"skipped"`
+}
+
+// handleSummary gives the outcome of the last scan, from the files it wrote. A scan that
+// failed may have left no total, but still say which repositories it could not analyze.
+func handleSummary(w http.ResponseWriter, r *http.Request) {
+	var report utils.Globalinfo
+	if data, err := os.ReadFile("Results/GlobalReport.json"); err == nil {
+		_ = json.Unmarshal(data, &report)
+	}
+	w.Header().Set(contentTypeHeader, contentTypeJSON)
+	_ = json.NewEncoder(w).Encode(summaryResponse{
+		LinesOfCode:  report.TotalLinesOfCode,
+		Repositories: report.NumberRepos,
+		Skipped:      utils.LoadSkippedRepos("Results"),
 	})
 }
 
@@ -987,6 +1125,7 @@ func handleStop(w http.ResponseWriter, r *http.Request) {
 	}
 	appState.mu.Lock()
 	cmd := appState.golcCmd
+	appState.stopped = cmd != nil
 	appState.mu.Unlock()
 
 	if cmd == nil || cmd.Process == nil {
@@ -1137,6 +1276,7 @@ func main() {
 	mux.HandleFunc("/api/stop", handleStop)
 	mux.HandleFunc("/api/events", handleEvents)
 	mux.HandleFunc("/api/status", handleStatus)
+	mux.HandleFunc("/api/summary", handleSummary)
 	mux.HandleFunc("/api/open-results", handleOpenResults)
 	mux.HandleFunc("/api/download-debug", handleDownloadDebug)
 	mux.HandleFunc("/dist/", handleStatic)
@@ -1158,1100 +1298,3 @@ func main() {
 		os.Exit(1)
 	}
 }
-
-// ─── HTML Template ────────────────────────────────────────────────────────────
-
-const htmlTemplate = `<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>GoLC – Line Counter</title>
-<link rel="icon" type="image/svg+xml" href="/dist/img/favicon.svg">
-<link rel="stylesheet" href="/dist/vendors/fontawesome/css/all.min.css">
-<link rel="stylesheet" href="/dist/css/theme.min.css">
-<style>
-  :root {
-    --golc-blue: #0d6efd;
-    --golc-dark: #0a0e1a;
-    --glass-bg: rgba(255,255,255,0.06);
-    --glass-border: rgba(255,255,255,0.12);
-  }
-  body { background: var(--golc-dark); color: #e2e8f0; font-family: 'Segoe UI', sans-serif; min-height: 100vh; }
-  .navbar-brand img { height: 36px; width: auto; }
-  .step-indicator { display:flex; align-items:center; gap:0; margin-bottom:2rem; }
-  .step-indicator .step { display:flex; align-items:center; gap:.5rem; padding:.4rem 1rem; border-radius:999px;
-    font-size:.85rem; font-weight:600; color:#64748b; background:rgba(255,255,255,.04); border:1px solid rgba(255,255,255,.08); }
-  .step-indicator .step.active { background:rgba(13,110,253,.18); border-color:rgba(13,110,253,.4); color:#93c5fd; }
-  .step-indicator .step.done  { background:rgba(34,197,94,.12); border-color:rgba(34,197,94,.3); color:#86efac; }
-  .step-indicator .sep { flex:1; height:1px; background:rgba(255,255,255,.1); min-width:20px; max-width:60px; }
-  .platform-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(160px,1fr)); gap:1rem; }
-  .platform-card { background:var(--glass-bg); border:1px solid var(--glass-border); border-radius:12px;
-    padding:1.25rem 1rem; text-align:center; cursor:pointer; transition:all .2s; }
-  .platform-card:hover { border-color:rgba(13,110,253,.5); background:rgba(13,110,253,.1); transform:translateY(-2px); }
-  .platform-card.selected { border-color:#0d6efd; background:rgba(13,110,253,.18); }
-  .platform-card .icon { font-size:2rem; margin-bottom:.5rem; }
-  .platform-card .name { font-size:.82rem; font-weight:600; color:#cbd5e1; }
-  .glass-card { background:var(--glass-bg); border:1px solid var(--glass-border); border-radius:16px; padding:1.75rem; }
-  .form-label { font-size:.82rem; color:#94a3b8; margin-bottom:.3rem; }
-  .form-control, .form-select {
-    background:rgba(255,255,255,.06) !important; border:1px solid rgba(255,255,255,.14) !important;
-    color:#e2e8f0 !important; border-radius:8px; font-size:.9rem;
-  }
-  .form-control:focus, .form-select:focus { border-color:#0d6efd !important; box-shadow:0 0 0 3px rgba(13,110,253,.25) !important; }
-  .form-control::placeholder { color:#475569 !important; }
-  .form-check-input { background-color:rgba(255,255,255,.1); border-color:rgba(255,255,255,.2); }
-  .form-check-input:checked { background-color:#0d6efd; border-color:#0d6efd; }
-  .btn-primary { background:linear-gradient(135deg,#0d6efd,#6366f1); border:none; border-radius:8px; font-weight:600; color:#fff !important; }
-  .btn-primary:hover { background:linear-gradient(135deg,#0b5ed7,#4f46e5); color:#fff !important; }
-  .btn-stop { background:linear-gradient(135deg,#dc2626,#b91c1c); border:none; border-radius:8px; font-weight:600; color:#fff !important; }
-  .btn-stop:hover { background:linear-gradient(135deg,#b91c1c,#991b1b); color:#fff !important; }
-  .btn-success-view { background:linear-gradient(135deg,#059669,#0d6efd); border:none; border-radius:9999px;
-    font-weight:700; font-size:1.1rem; padding:.6rem 2.2rem; color:#fff; box-shadow:0 4px 14px rgba(13,110,253,.35); }
-  .btn-success-view:hover { background:linear-gradient(135deg,#047857,#0b5ed7); color:#fff; box-shadow:0 6px 18px rgba(13,110,253,.5); }
-  .btn-download-log { border:2px solid #0d6efd; color:#6ea8fe; background:transparent;
-    border-radius:9999px; font-weight:600; padding:.375rem .75rem; }
-  .btn-download-log:hover { border-color:#0a58ca; color:#9ec5fe; background:rgba(13,110,253,.12); }
-  .progress { height:10px; border-radius:99px; background:rgba(255,255,255,.08); }
-  .progress-bar { border-radius:99px; background:linear-gradient(90deg,#0d6efd,#6366f1); transition:width .4s ease; }
-  @keyframes bar-scan { 0% { background-position:100% center; } 100% { background-position:-100% center; } }
-  .progress-bar.indeterminate { width:100% !important; background:linear-gradient(90deg,#0d6efd 0%,#6366f1 35%,#a78bfa 50%,#6366f1 65%,#0d6efd 100%); background-size:200% auto; animation:bar-scan 1.8s linear infinite; transition:none; }
-  .log-terminal { background:#0a0e1a; border:1px solid rgba(255,255,255,.1); border-radius:10px;
-    padding:1rem; height:420px; overflow-y:auto; font-family:monospace; font-size:.78rem;
-    color:#94a3b8; line-height:1.6; }
-  .log-terminal .log-line { white-space:pre-wrap; word-break:break-all; }
-  .log-terminal .log-line.highlight { color:#93c5fd; }
-  .log-terminal .log-line.success  { color:#86efac; }
-  .log-terminal .log-line.err      { color:#f87171; }
-  .phase-badge { display:inline-flex; align-items:center; gap:.4rem; padding:.3rem .8rem;
-    border-radius:999px; font-size:.8rem; font-weight:600; }
-  .phase-badge.identifying { background:rgba(234,179,8,.12); color:#fde047; border:1px solid rgba(234,179,8,.3); }
-  .phase-badge.analyzing   { background:rgba(59,130,246,.12); color:#93c5fd; border:1px solid rgba(59,130,246,.3); }
-  .phase-badge.reporting   { background:rgba(168,85,247,.12); color:#d8b4fe; border:1px solid rgba(168,85,247,.3); }
-  .phase-badge.complete    { background:rgba(34,197,94,.12); color:#86efac; border:1px solid rgba(34,197,94,.3); }
-  .phase-badge.error       { background:rgba(239,68,68,.12); color:#f87171; border:1px solid rgba(239,68,68,.3); }
-  .adv-toggle { background:none; border:none; color:#60a5fa; font-size:.84rem; cursor:pointer; padding:0; }
-  .adv-toggle:hover { color:#93c5fd; }
-  #step-platform, #step-config, #step-run { display:none; }
-  #step-platform.active, #step-config.active, #step-run.active { display:block; }
-  .result-banner { text-align:center; padding:2.5rem 1rem; }
-  .result-banner .big-icon { font-size:3.5rem; margin-bottom:1rem; }
-  .navbar { background:rgba(10,14,26,.85) !important; backdrop-filter:blur(12px);
-    border-bottom:1px solid rgba(255,255,255,.08); }
-</style>
-</head>
-<body>
-
-<nav class="navbar navbar-dark px-4 py-2">
-  <a class="navbar-brand" href="#">
-    <img src="/dist/img/golc-logo-reversed.svg" alt="GoLC">
-  </a>
-</nav>
-
-<div class="container py-4" style="max-width:860px;">
-
-  <!-- Step indicator -->
-  <div class="step-indicator" id="stepIndicator">
-    <div class="step active" id="si1"><i class="fas fa-server fa-sm"></i> Platform</div>
-    <div class="sep"></div>
-    <div class="step" id="si2"><i class="fas fa-sliders-h fa-sm"></i> Configure</div>
-    <div class="sep"></div>
-    <div class="step" id="si3"><i class="fas fa-play fa-sm"></i> Analyze</div>
-  </div>
-
-  <!-- ─── Step 1: Platform ─── -->
-  <div id="step-platform" class="active">
-    <h5 class="mb-3" style="color:#cbd5e1;">Choose your DevOps platform</h5>
-    <div class="platform-grid">
-      <div class="platform-card" data-platform="Github">
-        <div class="icon"><i class="fab fa-github"></i></div>
-        <div class="name">GitHub.com<br><small style="color:#64748b;font-weight:400;">Cloud</small></div>
-      </div>
-      <div class="platform-card" data-platform="GithubEnterprise">
-        <div class="icon"><i class="fab fa-github"></i></div>
-        <div class="name">GitHub Enterprise<br><small style="color:#64748b;font-weight:400;">On-premises or GHE.com</small></div>
-      </div>
-      <div class="platform-card" data-platform="Gitlab">
-        <div class="icon"><i class="fab fa-gitlab"></i></div>
-        <div class="name">GitLab<br><small style="color:#64748b;font-weight:400;">Cloud &amp; On-prem</small></div>
-      </div>
-      <div class="platform-card" data-platform="BitBucket">
-        <div class="icon"><i class="fab fa-bitbucket"></i></div>
-        <div class="name">Bitbucket Cloud<br><small style="color:#64748b;font-weight:400;">Cloud</small></div>
-      </div>
-      <div class="platform-card" data-platform="BitBucketSRV">
-        <div class="icon"><i class="fab fa-bitbucket"></i></div>
-        <div class="name">Bitbucket DC<br><small style="color:#64748b;font-weight:400;">On-premises</small></div>
-      </div>
-      <div class="platform-card" data-platform="Azure">
-        <div class="icon"><i class="fab fa-microsoft"></i></div>
-        <div class="name">Azure DevOps<br><small style="color:#64748b;font-weight:400;">Cloud</small></div>
-      </div>
-      <div class="platform-card" data-platform="AzureServer">
-        <div class="icon"><i class="fab fa-microsoft"></i></div>
-        <div class="name">Azure DevOps Server<br><small style="color:#64748b;font-weight:400;">On-premises</small></div>
-      </div>
-      <div class="platform-card" data-platform="File">
-        <div class="icon"><i class="fas fa-folder-open"></i></div>
-        <div class="name">File Mode<br><small style="color:#64748b;font-weight:400;">Local directories</small></div>
-      </div>
-    </div>
-  </div>
-
-  <!-- ─── Step 2: Config ─── -->
-  <div id="step-config">
-    <button class="btn btn-link text-secondary mb-3 ps-0" onclick="goToStep(1)">
-      <i class="fas fa-arrow-left me-1"></i> Back
-    </button>
-    <div class="glass-card">
-      <div class="d-flex align-items-center gap-2 mb-4">
-        <span id="cfg-icon" style="font-size:1.5rem;"></span>
-        <div>
-          <div style="font-weight:700;font-size:1.05rem;" id="cfg-title"></div>
-          <div style="font-size:.78rem;color:#64748b;" id="cfg-subtitle"></div>
-        </div>
-      </div>
-
-      <form id="configForm" onsubmit="return false;">
-        <!-- Basic fields injected here -->
-        <div id="basic-fields"></div>
-
-        <!-- Advanced toggle -->
-        <div class="mt-3 mb-2">
-          <button type="button" class="adv-toggle" onclick="toggleAdvanced()">
-            <i class="fas fa-chevron-right me-1" id="adv-chevron"></i> Show advanced options
-          </button>
-        </div>
-        <div id="advanced-fields" style="display:none;">
-          <div class="row g-3 mt-1 pt-2" style="border-top:1px solid rgba(255,255,255,.08);">
-
-            <!-- Branch group -->
-            <div class="col-12" id="adv-defaultBranch-wrap">
-              <div style="background:rgba(255,255,255,.03);border:1px solid rgba(255,255,255,.07);border-radius:8px;padding:.75rem 1rem;">
-                <div class="row g-2 align-items-end">
-                  <div class="col-md-6">
-                    <div class="form-check form-switch mt-1">
-                      <input class="form-check-input" type="checkbox" id="adv-defaultBranch" checked onchange="syncBranchState()">
-                      <label class="form-check-label form-label mb-0" for="adv-defaultBranch">Analyze default branch only</label>
-                    </div>
-                  </div>
-                  <div class="col-md-6" id="adv-branch-col" style="opacity:.35;transition:opacity .2s;pointer-events:none;">
-                    <label class="form-label" for="adv-branch">Specific branch name</label>
-                    <input class="form-control" id="adv-branch" placeholder="e.g. main" disabled>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            <!-- Multithreading + workers + results by file group -->
-            <div class="col-12" id="adv-mt-wrap">
-              <div style="background:rgba(255,255,255,.03);border:1px solid rgba(255,255,255,.07);border-radius:8px;padding:.75rem 1rem;">
-                <div class="row g-2 align-items-end">
-                  <div class="col-md-4">
-                    <div class="form-check form-switch mt-1">
-                      <input class="form-check-input" type="checkbox" id="adv-multithreading" checked onchange="syncMTState()">
-                      <label class="form-check-label form-label mb-0" for="adv-multithreading">Enable multithreading</label>
-                    </div>
-                  </div>
-                  <div class="col-md-4" id="adv-workers-wrap" style="transition:opacity .2s;">
-                    <label class="form-label" for="adv-workers">Number of workers</label>
-                    <input class="form-control" id="adv-workers" type="number" min="1" max="50" value="10">
-                  </div>
-                  <div class="col-md-4" id="adv-cloneTimeout-wrap">
-                    <label class="form-label" for="adv-cloneTimeout">Clone timeout (min) <small class="text-muted">(0 = none)</small></label>
-                    <input class="form-control" id="adv-cloneTimeout" type="number" min="0" max="180" value="15" title="Per-repository clone deadline. A repo whose clone exceeds this is skipped (and listed in the report) instead of hanging the whole scan. 0 disables the deadline.">
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            <!-- Working directory for clones -->
-            <div class="col-12" id="adv-workdir-wrap">
-              <div style="background:rgba(255,255,255,.03);border:1px solid rgba(255,255,255,.07);border-radius:8px;padding:.75rem 1rem;">
-                <label class="form-label" for="adv-workDir">Working directory for clones <small class="text-muted">(optional)</small></label>
-                <input class="form-control" id="adv-workDir" placeholder="/data/golc-tmp">
-                <div class="mt-2 px-3 py-2" style="background:rgba(96,165,250,.07);border-left:3px solid rgba(96,165,250,.4);border-radius:0 4px 4px 0;font-size:.75rem;color:#94a3b8;line-height:1.7;">
-                  <i class="fas fa-info-circle me-1" style="color:#60a5fa;"></i>
-                  <strong style="color:#cbd5e1;">What this does</strong> — golc clones every repository here before counting lines, then deletes it.
-                  <div class="mt-1"><strong style="color:#cbd5e1;">Leave empty</strong> to use the system temp directory (the default). Many hosts mount <code style="color:#93c5fd;">/tmp</code> as a small or RAM-backed volume, so cloning many or large repos can fail with <em>"no space left on device"</em>.</div>
-                  <div class="mt-1"><strong style="color:#cbd5e1;">Set a path</strong> on a disk with enough free space (it is created if missing and must be writable) to avoid that. It can also be overridden globally with the <code style="color:#93c5fd;">GOLC_WORKDIR</code> environment variable.</div>
-                </div>
-              </div>
-            </div>
-
-            <!-- Org vs personal toggle (GitHub only) -->
-            <div class="col-12" id="adv-org-wrap" style="display:none;">
-              <div style="background:rgba(255,255,255,.03);border:1px solid rgba(255,255,255,.07);border-radius:8px;padding:.75rem 1rem;">
-                <div class="row g-2 align-items-center">
-                  <div class="col-md-6">
-                    <div class="form-check form-switch mt-1">
-                      <input class="form-check-input" type="checkbox" id="adv-org" checked>
-                      <label class="form-check-label form-label mb-0" for="adv-org">Analyze as organization</label>
-                    </div>
-                    <small class="text-muted" style="font-size:.72rem;">Uncheck to analyse a personal account instead of an organization.</small>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            <!-- Repository / project scope -->
-            <div class="col-12" id="adv-repos-wrap">
-              <div class="d-flex gap-4 align-items-start">
-                <div style="flex:0 0 50%">
-                  <label class="form-label" for="adv-repos">Specific repositories <small class="text-muted" id="adv-repos-hint"></small></label>
-                  <input class="form-control" id="adv-repos">
-                </div>
-                <div id="adv-repos-desc" style="flex:1;padding-top:1.9rem;font-size:.75rem;color:#94a3b8;line-height:1.6;"></div>
-              </div>
-            </div>
-            <div class="col-md-6" id="adv-project-wrap">
-              <label class="form-label" for="adv-project">Specific project key</label>
-              <input class="form-control" id="adv-project" placeholder="PROJECT_KEY">
-            </div>
-
-            <!-- Exclusions -->
-            <!-- Code exclusion presets -->
-            <div class="col-12">
-              <label class="form-label d-block mb-2">Exclude from analysis</label>
-              <div class="d-flex flex-wrap gap-3">
-                <div class="form-check">
-                  <input class="form-check-input" type="checkbox" id="adv-excludeTests" onchange="syncPresetKeywords()">
-                  <label class="form-check-label form-label mb-0" for="adv-excludeTests">
-                    <i class="fas fa-vial me-1" style="color:#60a5fa;"></i>Test directories
-                    <small class="text-muted d-block" style="font-size:.72rem;">test, tests, spec, specs, e2e, testdata, fixtures, mock, mocks, integration, doc, docs</small>
-                  </label>
-                </div>
-                <div class="form-check">
-                  <input class="form-check-input" type="checkbox" id="adv-excludeVendor" onchange="syncPresetKeywords()">
-                  <label class="form-check-label form-label mb-0" for="adv-excludeVendor">
-                    <i class="fas fa-box me-1" style="color:#a78bfa;"></i>Vendor &amp; modules
-                    <small class="text-muted d-block" style="font-size:.72rem;">vendor, node_modules, bower_components, third_party, external</small>
-                  </label>
-                </div>
-                <div class="form-check">
-                  <input class="form-check-input" type="checkbox" id="adv-excludeBuild" onchange="syncPresetKeywords()">
-                  <label class="form-check-label form-label mb-0" for="adv-excludeBuild">
-                    <i class="fas fa-hammer me-1" style="color:#f59e0b;"></i>Build output
-                    <small class="text-muted d-block" style="font-size:.72rem;">dist, build, out, target, bin, coverage</small>
-                  </label>
-                </div>
-              </div>
-            </div>
-            <div class="col-12">
-              <label class="form-label" for="adv-folderKeywords">Exclude folder keywords <small class="text-muted">(comma-separated)</small></label>
-              <textarea class="form-control" id="adv-folderKeywords" rows="3" placeholder="generated, legacy, migrations"></textarea>
-            </div>
-            <div class="col-md-6">
-              <label class="form-label" for="adv-filePatterns">Exclude file name patterns <small class="text-muted">(comma-separated)</small></label>
-              <input class="form-control" id="adv-filePatterns" placeholder="*_test.*, *.min.*, *.spec.*">
-            </div>
-            <div class="col-md-6">
-              <label class="form-label" for="adv-extExclusion">Exclude extensions <small class="text-muted">(comma-separated)</small></label>
-              <input class="form-control" id="adv-extExclusion" placeholder=".css,.js">
-            </div>
-            <div class="col-12">
-              <div class="px-3 py-2" style="background:rgba(96,165,250,.07);border-left:3px solid rgba(96,165,250,.4);border-radius:0 4px 4px 0;font-size:.75rem;color:#94a3b8;line-height:1.7;">
-                <i class="fas fa-info-circle me-1" style="color:#60a5fa;"></i>
-                <strong style="color:#cbd5e1;">How exclusions work</strong> — the three presets above are <strong style="color:#cbd5e1;">on by default</strong> on every platform, to approximate SonarQube's analyzed scope (drops tests, vendored libraries and build output). Untick any to count them.
-                <div class="mt-1"><strong style="color:#cbd5e1;">Folder keywords</strong> — excludes any folder whose name contains the keyword as a whole word, at <em>any</em> depth (words split on <code style="color:#93c5fd;">-</code> <code style="color:#93c5fd;">_</code> <code style="color:#93c5fd;">.</code>).</div>
-                <div style="font-family:monospace;margin:.25rem 0 .5rem .5rem;">
-                  <span style="color:#93c5fd;">test</span> → /test/, /integration-<span style="color:#93c5fd;">test</span>/, /my_<span style="color:#93c5fd;">test</span>_suite/ &nbsp;<span style="color:#4ade80;">✓</span>&nbsp;&nbsp; /pro<span style="color:#f87171;">test</span>/, /la<span style="color:#f87171;">test</span>/ &nbsp;<span style="color:#f87171;">✗</span>
-                </div>
-                <div class="mt-1"><strong style="color:#cbd5e1;">File name patterns</strong> — <code style="color:#93c5fd;">*</code> wildcard matched against the whole file name. Wildcards on both sides span every language sharing a convention.</div>
-                <div style="font-family:monospace;margin:.25rem 0 .5rem .5rem;">
-                  <span style="color:#93c5fd;">*_test.*</span> → Go/Python/Rust/… tests &nbsp;&nbsp; <span style="color:#93c5fd;">*.spec.*</span> → JS/TS specs &nbsp;&nbsp; <span style="color:#93c5fd;">*.min.*</span> → minified bundles
-                </div>
-                <div class="mt-1"><strong style="color:#cbd5e1;">Extensions</strong> — skips every file with a matching extension, regardless of language (e.g. <span style="font-family:monospace;color:#93c5fd;">.css,.html</span>).</div>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <div class="d-flex justify-content-end mt-4">
-          <button type="button" class="btn btn-primary px-4" onclick="startAnalysis()">
-            <i class="fas fa-play me-2"></i>Run Analysis
-          </button>
-        </div>
-      </form>
-    </div>
-  </div>
-
-  <!-- ─── Step 3: Run / Results ─── -->
-  <div id="step-run">
-    <div class="glass-card">
-      <!-- Running state -->
-      <div id="run-running">
-        <div class="d-flex align-items-center justify-content-between mb-3">
-          <div class="d-flex align-items-center gap-2">
-            <span id="run-icon" style="font-size:1.3rem;"></span>
-            <span style="font-weight:700;" id="run-platform-name"></span>
-          </div>
-          <div class="d-flex align-items-center gap-2">
-            <span class="phase-badge identifying" id="phase-badge">
-              <i class="fas fa-spinner fa-spin fa-sm"></i> Starting...
-            </span>
-            <button id="stop-btn" class="btn btn-stop btn-sm px-3" onclick="stopAnalysis()" style="display:none;">
-              <i class="fas fa-stop me-1"></i>Stop
-            </button>
-          </div>
-        </div>
-
-        <div class="mb-1 d-flex justify-content-between align-items-center">
-          <small id="progress-label" style="color:#94a3b8;">Preparing...</small>
-          <small id="progress-pct" style="color:#60a5fa;font-weight:700;">0%</small>
-        </div>
-        <div class="progress mb-3">
-          <div class="progress-bar" id="progressBar" style="width:0%"></div>
-        </div>
-
-        <div class="log-terminal" id="logTerminal"></div>
-
-        <div id="run-complete-actions" style="display:none;" class="mt-4 result-banner">
-          <div class="big-icon" id="result-icon">✅</div>
-          <h5 id="result-title" style="color:#86efac;">Analysis Complete!</h5>
-          <p id="result-msg" style="color:#94a3b8;font-size:.9rem;"></p>
-          <div style="display:grid;grid-template-columns:1fr auto 1fr;gap:1rem;align-items:center;margin-top:1rem;">
-            <div style="display:flex;justify-content:flex-end;">
-              <button class="btn btn-download-log" onclick="goToStep(1)">
-                <i class="fas fa-redo me-2"></i>New Analysis
-              </button>
-            </div>
-            <button class="btn btn-success-view" onclick="viewResults()">
-              <i class="fas fa-chart-bar me-2"></i>View Results
-            </button>
-            <div style="display:flex;justify-content:flex-start;">
-              <a class="btn btn-download-log" href="/api/download-debug" download="debug.log">
-                <i class="fas fa-bug me-2"></i>Download Debug Log
-              </a>
-            </div>
-          </div>
-        </div>
-      </div>
-    </div>
-  </div>
-
-</div><!-- /container -->
-
-<script src="/dist/vendors/bootstrap/js/bootstrap.bundle.min.js"></script>
-<script>
-const platforms = {
-  Github:           { icon:'fab fa-github',     label:'GitHub.com',        sub:'Cloud' },
-  GithubEnterprise: { icon:'fab fa-github',     label:'GitHub Enterprise', sub:'On-premises or GHE.com' },
-  Gitlab:           { icon:'fab fa-gitlab',     label:'GitLab',            sub:'Cloud & On-premises' },
-  BitBucket:        { icon:'fab fa-bitbucket',  label:'Bitbucket Cloud',   sub:'Cloud' },
-  BitBucketSRV:     { icon:'fab fa-bitbucket',  label:'Bitbucket DC',      sub:'On-premises' },
-  Azure:            { icon:'fab fa-microsoft',  label:'Azure DevOps',      sub:'Cloud' },
-  AzureServer:      { icon:'fab fa-microsoft',  label:'Azure DevOps Server', sub:'On-premises' },
-  File:             { icon:'fas fa-folder-open',label:'File Mode',         sub:'Local directories' },
-};
-
-const TOKEN_PH = '••••••••••••••••••••';
-const basicFields = {
-  Github:           [{id:'Users',label:'Username / Login',ph:'your-github-login'},
-                     {id:'AccessToken',label:'Access Token:<br><small class="text-muted">Classic PAT: <strong>repo</strong> (Org uses SAML SSO? Authorize it with <strong>Configure SSO</strong>)<br>Fine-grained: <strong>Contents: Read</strong> &amp; <strong>Metadata: Read</strong>; org as resource owner</small>',ph:TOKEN_PH,secret:true,html:true},
-                     {id:'Organization',label:'Organization',ph:'your-org'}],
-  GithubEnterprise: [{id:'Users',label:'Username / Login',ph:'your-login'},
-                     {id:'AccessToken',label:'Access Token <small class="text-muted">— Classic PAT: <strong>repo</strong> &nbsp;|&nbsp; Fine-grained: <strong>Contents: Read</strong> &amp; <strong>Metadata: Read</strong></small>',ph:TOKEN_PH,secret:true,html:true},
-                     {id:'Organization',label:'Organization',ph:'your-org'},
-                     {id:'Url',label:'Server URL <small class="text-muted">— e.g. github.mycompany.com (self-hosted) or api.mycompany.ghe.com (GHEC data residency)</small>',ph:'https://github.yourcompany.com/',onchange:'syncGHEBaseapi()',detect:'ghe-detect',html:true}],
-  Gitlab:           [{id:'Users',label:'Username / Login',ph:'your-gitlab-login'},
-                     {id:'AccessToken',label:'Access Token <small class="text-muted">— requires <strong>read_api</strong> &amp; <strong>read_repository</strong> scopes</small>',ph:TOKEN_PH,secret:true,html:true},
-                     {id:'Organization',label:'Group URL slug(s) <small class="text-muted">(comma-separated — leave blank to auto-discover all your accessible groups)</small>',ph:'url-slug-1,url-slug-2',html:true},
-                     {id:'Url',label:'Server URL <small class="text-muted">(GitLab Cloud — change for on-prem)</small>',ph:'https://gitlab.com/',defaultValue:'https://gitlab.com/',onchange:'syncGitlabProtocol()',html:true}],
-  BitBucket:        [{id:'Users',label:'Email address',ph:'you@example.com'},
-                     {id:'AccessToken',label:'API Token <small class="text-muted">— requires <strong>read:repository:bitbucket</strong> &amp; <strong>read:project:bitbucket</strong> scopes</small>',ph:TOKEN_PH,secret:true,html:true},
-                     {id:'Workspace',label:'Workspace slug',ph:'my-workspace'}],
-  BitBucketSRV:     [{id:'AccessToken',label:'HTTP Access Token <small class="text-muted">— personal, project or repository token with <strong>Project: Read</strong> &amp; <strong>Repository: Read</strong></small>',ph:TOKEN_PH,secret:true,html:true},
-                     {id:'Organization',label:'Organization',ph:'your-org'},
-                     {id:'Url',label:'Server URL',ph:'https://bitbucket.yourcompany.com/'}],
-  Azure:            [{id:'AccessToken',label:'Personal Access Token <small class="text-muted">— requires <strong>Code: Read</strong> &amp; <strong>Project and Team: Read</strong>, created for this organization only</small>',ph:TOKEN_PH,secret:true,html:true},
-                     {id:'Organization',label:'Organization',ph:'your-org'}],
-  AzureServer:      [{id:'AccessToken',label:'Personal Access Token / Password <small class="text-muted">— PAT requires <strong>Code: Read</strong> &amp; <strong>Project and Team: Read</strong></small>',ph:TOKEN_PH,secret:true,html:true},
-                     {id:'Users',label:'Username <small class="text-muted">— only for Windows / NTLM authentication, e.g. DOMAIN\\jsmith. Leave empty when using a PAT.</small>',ph:'DOMAIN\\username',html:true},
-                     {id:'Organization',label:'Collection <small class="text-muted">— the path segment right before the project: https://azuredevops.yourcompany.com/<strong>DefaultCollection</strong>/my-project</small>',ph:'DefaultCollection',defaultValue:'DefaultCollection',html:true},
-                     {id:'Url',label:'Server URL',ph:'https://azuredevops.yourcompany.com/',onchange:'syncAzureServerProtocol()'}],
-  File:             [{id:'Organization',label:'Organization / Label',ph:'my-org'}],
-};
-
-// platforms that support Project & Repos fields in advanced
-const supportsProject = new Set(['BitBucket','BitBucketSRV','Azure','AzureServer']);
-
-let currentPlatform = null;
-let currentStep = 1;
-let eventSource = null;
-
-// ─── Step navigation ───────────────────────────────────────────────────────
-function goToStep(n) {
-  ['step-platform','step-config','step-run'].forEach((id,i) => {
-    const el = document.getElementById(id);
-    el.classList.toggle('active', i+1 === n);
-  });
-  ['si1','si2','si3'].forEach((id,i) => {
-    const el = document.getElementById(id);
-    el.classList.remove('active','done');
-    if (i+1 === n) el.classList.add('active');
-    else if (i+1 < n) el.classList.add('done');
-  });
-  currentStep = n;
-}
-
-// ─── Platform selection ────────────────────────────────────────────────────
-document.querySelectorAll('.platform-card').forEach(card => {
-  card.addEventListener('click', () => {
-    const key = card.dataset.platform;
-    selectPlatform(key);
-  });
-});
-
-async function selectPlatform(key) {
-  currentPlatform = key;
-  document.querySelectorAll('.platform-card').forEach(c =>
-    c.classList.toggle('selected', c.dataset.platform === key));
-
-  const p = platforms[key];
-  document.getElementById('cfg-icon').innerHTML = '<i class="'+p.icon+'"></i>';
-  document.getElementById('cfg-title').textContent = p.label;
-  document.getElementById('cfg-subtitle').textContent = p.sub;
-
-  // Load saved config
-  let saved = {};
-  try {
-    const res = await fetch('/api/config?platform='+key);
-    saved = await res.json();
-  } catch(e) {}
-
-  buildBasicFields(key, saved);
-  populateAdvanced(key, saved);
-
-  // Show/hide project field
-  document.getElementById('adv-project-wrap').style.display =
-    supportsProject.has(key) ? '' : 'none';
-  // Hide MT fields for File mode
-  const isFile = key === 'File';
-  document.getElementById('adv-mt-wrap').style.display = isFile ? 'none' : '';
-  document.getElementById('adv-workers-wrap').style.display = isFile ? 'none' : '';
-  document.getElementById('adv-workdir-wrap').style.display = isFile ? 'none' : '';
-  document.getElementById('adv-defaultBranch-wrap').style.display = isFile ? 'none' : '';
-  document.getElementById('adv-repos-wrap').style.display = (isFile || key === 'Gitlab') ? 'none' : '';
-  const isGithub = key === 'Github' || key === 'GithubEnterprise';
-  document.getElementById('adv-org-wrap').style.display = isGithub ? '' : 'none';
-  const reposDesc = document.getElementById('adv-repos-desc');
-  if (reposDesc) reposDesc.innerHTML = reposDescriptions[key] || '';
-  const reposHint = document.getElementById('adv-repos-hint');
-  if (reposHint) reposHint.textContent = reposHints[key] || '';
-  const reposInput = document.getElementById('adv-repos');
-  if (reposInput) reposInput.placeholder = reposPlaceholders[key] || '';
-
-  goToStep(2);
-}
-
-function buildBasicFields(key, saved) {
-  const fields = basicFields[key] || [];
-  const container = document.getElementById('basic-fields');
-  container.innerHTML = '';
-  const row = document.createElement('div');
-  row.className = 'row g-3 align-items-end';
-  fields.forEach(f => {
-    const col = document.createElement('div');
-    col.className = 'col-md-6';
-    // Discard legacy all-X placeholder values written by older config templates
-    const rawVal = saved[f.id] || f.defaultValue || '';
-    const val = /^X+$/.test(rawVal) ? '' : rawVal;
-    const type = f.secret ? 'password' : 'text';
-    const input = document.createElement('input');
-    input.className = 'form-control';
-    input.id = 'f-' + f.id;
-    input.type = type;
-    input.placeholder = f.ph;
-    if (f.secret) {
-      input.autocomplete = 'off';
-      input.setAttribute('data-lpignore', 'true');
-      input.setAttribute('data-1p-ignore', '');
-    }
-    if (val) input.value = val;
-    // For secret fields: clicking when pre-filled clears the value so the
-    // user knows they need to re-enter the token (placeholder re-appears).
-    if (f.secret && val) {
-      input.dataset.prefilled = '1';
-      input.addEventListener('focus', function() {
-        if (this.dataset.prefilled) {
-          this.value = '';
-          delete this.dataset.prefilled;
-        }
-      }, {once: true});
-    }
-    if (f.onchange) input.addEventListener('input', window[f.onchange] || Function());
-    const label = document.createElement('label');
-    label.className = 'form-label';
-    label.htmlFor = input.id;
-    if (f.html) label.innerHTML = f.label; else label.textContent = f.label;
-    col.appendChild(label);
-    col.appendChild(input);
-    if (f.detect) {
-      const detectEl = document.createElement('div');
-      detectEl.id = f.detect;
-      detectEl.className = 'form-text mt-1';
-      detectEl.style.display = 'none';
-      col.appendChild(detectEl);
-    }
-    row.appendChild(col);
-  });
-  container.appendChild(row);
-
-  // File mode: append multi-directory widget after the standard fields
-  if (key === 'File') {
-    buildFileDirectories(saved);
-  }
-  // GitHub Enterprise: show the live "which GitHub variant did you type" badge
-  // right away for a pre-filled/saved Url, not just after the next keystroke.
-  if (key === 'GithubEnterprise') {
-    syncGHEBaseapi();
-  }
-}
-
-function buildFileDirectories(saved) {
-  const container = document.getElementById('basic-fields');
-  const wrap = document.createElement('div');
-  wrap.id = 'file-dirs-wrap';
-  wrap.className = 'mt-3';
-
-  const labelRow = document.createElement('div');
-  labelRow.className = 'd-flex align-items-center gap-2 mb-1';
-  labelRow.innerHTML = '<label class="form-label mb-0" style="font-weight:600;">Directories to analyze</label>'
-    + '<button type="button" class="btn btn-sm" id="file-dirs-add"'
-    + ' style="background:rgba(99,102,241,.18);color:#a5b4fc;border:1px solid rgba(99,102,241,.35);padding:1px 10px;font-size:.8rem;">'
-    + '<i class="fas fa-plus me-1"></i>Add directory</button>';
-  wrap.appendChild(labelRow);
-
-  const hint = document.createElement('div');
-  hint.className = 'text-muted mb-2';
-  hint.style.fontSize = '.78rem';
-  hint.innerHTML = 'Enter the <strong>absolute or relative path</strong> to each local directory you want to count. '
-    + 'Use <code>.</code> for the current folder. '
-    + 'Examples: <code>/home/user/repos/project</code> (Linux/Mac) &nbsp;|&nbsp; <code>C:\\Users\\user\\repos\\project</code> (Windows). '
-    + 'Add multiple directories by clicking <em>Add directory</em> — each will be counted and reported separately.';
-  wrap.appendChild(hint);
-
-  // Scan subdirectories toggle
-  const subDirToggle = document.createElement('div');
-  subDirToggle.className = 'form-check form-switch mb-3';
-  const scanSaved = !(saved && saved.ScanSubDirs === false);
-  subDirToggle.innerHTML = '<input class="form-check-input" type="checkbox" id="file-scanSubDirs"'
-    + (scanSaved ? ' checked' : '') + '>'
-    + '<label class="form-check-label form-label mb-0" for="file-scanSubDirs">'
-    + 'Scan immediate subdirectories as separate repos'
-    + ' <small class="text-muted">— enable when the path is a parent folder containing multiple projects (e.g. <code>~/repos</code>); '
-    + 'disable when the path itself is the project</small></label>';
-  wrap.appendChild(subDirToggle);
-
-  const list = document.createElement('div');
-  list.id = 'file-dirs-list';
-  wrap.appendChild(list);
-
-  container.appendChild(wrap);
-
-  // Restore saved directories (stored as \n-separated string in Directory field)
-  const savedDirs = (saved && saved.Directory) ? saved.Directory.split('\n').filter(Boolean) : [];
-  const initial = savedDirs.length ? savedDirs : [''];
-  initial.forEach(val => addDirRow(val));
-
-  document.getElementById('file-dirs-add').addEventListener('click', () => addDirRow(''));
-}
-
-function addDirRow(val) {
-  const list = document.getElementById('file-dirs-list');
-  const idx = list.children.length;
-  const row = document.createElement('div');
-  row.className = 'd-flex gap-2 mb-2 align-items-center file-dir-row';
-
-  const input = document.createElement('input');
-  input.className = 'form-control';
-  input.type = 'text';
-  input.placeholder = idx === 0 ? '/path/to/project  or  C:\\path\\to\\project' : 'Path to another directory...';
-  input.dataset.dirIdx = idx;
-  if (val) input.value = val;
-
-  const removeBtn = document.createElement('button');
-  removeBtn.type = 'button';
-  removeBtn.className = 'btn btn-sm';
-  removeBtn.style.cssText = 'background:rgba(239,68,68,.15);color:#f87171;border:1px solid rgba(239,68,68,.3);flex-shrink:0;padding:4px 10px;';
-  removeBtn.innerHTML = '<i class="fas fa-minus"></i>';
-  removeBtn.title = 'Remove this directory';
-  removeBtn.addEventListener('click', () => {
-    if (document.querySelectorAll('.file-dir-row').length > 1) {
-      row.remove();
-    }
-  });
-
-  row.appendChild(input);
-  row.appendChild(removeBtn);
-  list.appendChild(row);
-}
-
-const reposDescriptions = {
-  Github:           'Analyse only these repositories. Enter repository names only — the organization is already set above (e.g. <code>api-service</code>, <code>backend</code>). Leave empty to analyse all repositories in the organization.',
-  GithubEnterprise: 'Analyse only these repositories. Enter repository names only — the organization is already set above (e.g. <code>api-service</code>, <code>backend</code>). Leave empty to analyse all repositories in the organization.',
-  Gitlab:           '<i class="fas fa-info-circle me-1"></i>Not applicable for GitLab — use the <em>Group URL slug(s)</em> field above to scope which groups are analysed.',
-  BitBucket:        'Analyse only these repositories. Enter slugs as they appear in Bitbucket Cloud (e.g. <code>my-repo</code>). Leave empty to analyse all repositories in the workspace.',
-  BitBucketSRV:     'Analyse only these repositories. Enter slugs as they appear in Bitbucket Data Center (e.g. <code>my-repo</code>). Leave empty to analyse all repositories in the organization.',
-  Azure:            'Enter <strong>repository names</strong> as they appear in Azure DevOps (e.g. <code>my-service</code>, <code>backend-api</code>). Note: this is the repository name, not the project name — use the <em>Specific project key</em> field above to scope by project. Leave empty to analyse all repositories.',
-  AzureServer:      'Enter <strong>repository names</strong> as they appear in Azure DevOps (e.g. <code>my-service</code>, <code>backend-api</code>). Note: this is the repository name, not the project name — use the <em>Specific project key</em> field above to scope by project. Leave empty to analyse all repositories.',
-};
-
-const reposHints = {
-  Github:           '(comma-separated repository names)',
-  GithubEnterprise: '(comma-separated repository names)',
-  Gitlab:           '(comma-separated paths)',
-  BitBucket:        '(comma-separated slugs)',
-  BitBucketSRV:     '(comma-separated slugs)',
-  Azure:            '(comma-separated repository names)',
-  AzureServer:      '(comma-separated repository names)',
-};
-
-const reposPlaceholders = {
-  Github:           'api-service, backend',
-  GithubEnterprise: 'api-service, backend',
-  Gitlab:           'my-group/my-project, my-group/other-project',
-  BitBucket:        'my-repo, another-repo',
-  BitBucketSRV:     'my-repo, another-repo',
-  Azure:            'my-service, backend-api',
-  AzureServer:      'my-service, backend-api',
-};
-
-// 'doc', 'docs' and the singular 'mock' are here to match SonarQube, which classifies a
-// file as a test - and so leaves it out of ncloc - when any directory on its path is
-// named doc, docs, test, tests, mock or mocks.
-//
-// Deliberately NOT extended with the .NET suffixes ('unittests', 'integrationtests', ...)
-// even though folder matching never splits camelCase, so 'Foo.Tests' is caught by 'tests'
-// while 'Foo.UnitTests' is not. Measured over five real projects and 2.0M lines of
-// SonarQube ncloc, adding them made accuracy worse, not better: they discarded 28,598
-// lines SonarQube counts, and on sonarlint-visualstudio a whole-repo scan went from 1.04x
-// SonarQube to 0.78x - trading a 4% over-count for a 22% under-count, which is the more
-// dangerous direction for sizing a licence. This list is already the aggressive part of
-// GoLC; see pkg/analyzer/analyzer_test.go for what it costs today.
-const PRESET_TEST_KEYWORDS   = ['test','tests','spec','specs','e2e','testdata','fixtures','mock','mocks','integration','doc','docs'];
-const PRESET_VENDOR_KEYWORDS = ['vendor','node_modules','bower_components','third_party','external'];
-const PRESET_BUILD_KEYWORDS  = ['dist','build','out','target','bin','coverage'];
-const ALL_PRESET_KEYWORDS    = [...PRESET_TEST_KEYWORDS, ...PRESET_VENDOR_KEYWORDS, ...PRESET_BUILD_KEYWORDS];
-
-// Default file-name patterns. Wildcards on both sides make one pattern span every
-// language that shares the convention (e.g. *_test.* = Go/Python/Rust/C++/Ruby tests).
-//
-// The second group is generated code, which every build-integrated scanner leaves out of
-// ncloc because the build model tells it what a generator produced. GoLC has no build
-// model, so it has to recognise the naming conventions instead: *.Designer.* (WinForms
-// and resx designers), *.g.cs (XAML), *.generated.* , and the protobuf outputs. Only
-// files a generator writes carry these names, so there is nothing to weigh against.
-//
-// Generated code with no naming convention stays uncatchable - SonarQube's own
-// sonar-ws module holds 13,796 lines of protobuf-generated Java under ordinary names
-// like CheckPatRequest.java, and no pattern can find those.
-const DEFAULT_FILE_PATTERNS  = ['*_test.*','test_*.*','*.test.*','*.spec.*','*_spec.*','*Test.*','*Tests.*','*.min.*',
-                                '*.Designer.*','*.g.cs','*.generated.*','*.pb.go','*_pb2.py','*.pb.cc','*.pb.h'];
-
-function syncPresetKeywords() {
-  const excludeTests  = document.getElementById('adv-excludeTests').checked;
-  const excludeVendor = document.getElementById('adv-excludeVendor').checked;
-  const excludeBuild  = document.getElementById('adv-excludeBuild').checked;
-  const allPresets = new Set(ALL_PRESET_KEYWORDS);
-  const raw = document.getElementById('adv-folderKeywords').value;
-  const manual = raw.split(',').map(s=>s.trim()).filter(s=>s && !allPresets.has(s));
-  const active = [
-    ...(excludeTests  ? PRESET_TEST_KEYWORDS   : []),
-    ...(excludeVendor ? PRESET_VENDOR_KEYWORDS : []),
-    ...(excludeBuild  ? PRESET_BUILD_KEYWORDS  : []),
-    ...manual,
-  ];
-  document.getElementById('adv-folderKeywords').value = active.join(', ');
-}
-
-function populateAdvanced(key, saved) {
-  const defaults = {DefaultBranch:true,Branch:'',Multithreading:true,Workers:10,WorkDir:'',CloneTimeout:15,
-    FileExclusion:'',ExtExclusion:[],ExcludeTests:true,ExcludeVendor:true,ExcludeBuild:true,
-    FolderKeywords:[],FileNamePatterns:DEFAULT_FILE_PATTERNS,Repos:'',Project:'',ResultByFile:true,Org:true};
-  const cfg = Object.assign({}, defaults, saved);
-
-  document.getElementById('adv-defaultBranch').checked = !!cfg.DefaultBranch;
-  document.getElementById('adv-branch').value = cfg.Branch || '';
-  document.getElementById('adv-multithreading').checked = cfg.Multithreading !== false;
-  document.getElementById('adv-workers').value = cfg.Workers || 10;
-  const ctEl = document.getElementById('adv-cloneTimeout');
-  if (ctEl) ctEl.value = (cfg.CloneTimeout === undefined || cfg.CloneTimeout === null) ? 15 : cfg.CloneTimeout;
-  document.getElementById('adv-workDir').value = cfg.WorkDir || '';
-  document.getElementById('adv-extExclusion').value = Array.isArray(cfg.ExtExclusion)
-    ? cfg.ExtExclusion.filter(Boolean).join(',') : (cfg.ExtExclusion||'');
-  document.getElementById('adv-org').checked = cfg.Org !== false;
-  document.getElementById('adv-excludeTests').checked  = !!cfg.ExcludeTests;
-  document.getElementById('adv-excludeVendor').checked = !!cfg.ExcludeVendor;
-  document.getElementById('adv-excludeBuild').checked  = !!cfg.ExcludeBuild;
-  // Seed the text field with manual-only keywords, then let syncPresetKeywords prepend checked presets
-  const allPresets = new Set(ALL_PRESET_KEYWORDS);
-  const storedKeywords = Array.isArray(cfg.FolderKeywords) ? cfg.FolderKeywords : [];
-  document.getElementById('adv-folderKeywords').value = storedKeywords.filter(k => k && !allPresets.has(k)).join(', ');
-  syncPresetKeywords();
-  const storedPatterns = Array.isArray(cfg.FileNamePatterns) ? cfg.FileNamePatterns : [];
-  document.getElementById('adv-filePatterns').value = storedPatterns.filter(Boolean).join(', ');
-  document.getElementById('adv-repos').value = cfg.Repos || '';
-  document.getElementById('adv-project').value = cfg.Project || '';
-  syncBranchState();
-  syncMTState();
-}
-
-function toggleAdvanced() {
-  const panel = document.getElementById('advanced-fields');
-  const chevron = document.getElementById('adv-chevron');
-  const btn = chevron.closest('button');
-  const open = panel.style.display === '';
-  panel.style.display = open ? 'none' : '';
-  chevron.className = open ? 'fas fa-chevron-right me-1' : 'fas fa-chevron-down me-1';
-  btn.textContent = '';
-  btn.appendChild(chevron);
-  btn.append(open ? ' Show advanced options' : ' Hide advanced options');
-}
-
-function syncBranchState() {
-  const defaultOnly = document.getElementById('adv-defaultBranch').checked;
-  const col = document.getElementById('adv-branch-col');
-  document.getElementById('adv-branch').disabled = defaultOnly;
-  col.style.opacity = defaultOnly ? '0.35' : '1';
-  col.style.pointerEvents = defaultOnly ? 'none' : '';
-}
-
-function syncMTState() {
-  const mt = document.getElementById('adv-multithreading').checked;
-  const col = document.getElementById('adv-workers-wrap');
-  document.getElementById('adv-workers').disabled = !mt;
-  col.style.opacity = mt ? '1' : '0.35';
-  col.style.pointerEvents = mt ? '' : 'none';
-}
-
-// Derive Protocol from the GitLab Url field (only when a custom URL is provided).
-function syncGitlabProtocol() {
-  const urlEl = document.getElementById('f-Url');
-  if (!urlEl) return;
-  const raw = urlEl.value.trim();
-  if (!raw) return;
-  const protoMatch = raw.match(/^(https?):\/\//i);
-  const protocol = protoMatch ? protoMatch[1].toLowerCase() : 'https';
-  const setHidden = (id, val) => {
-    let el = document.getElementById(id);
-    if (!el) { el = document.createElement('input'); el.type = 'hidden'; el.id = id; document.body.appendChild(el); }
-    el.value = val;
-  };
-  setHidden('f-Protocol', protocol);
-}
-
-// Derive Protocol from the Azure DevOps Server Url field. Unlike GitHub Enterprise there
-// is no Baseapi to set: for Azure it is the fixed path "_apis/git/", and the host is taken
-// from Url by the analyser itself.
-function syncAzureServerProtocol() {
-  const urlEl = document.getElementById('f-Url');
-  if (!urlEl) return;
-  const m = urlEl.value.trim().match(/^(https?):\/\//i);
-  let el = document.getElementById('f-Protocol');
-  if (!el) { el = document.createElement('input'); el.type = 'hidden'; el.id = 'f-Protocol'; document.body.appendChild(el); }
-  el.value = m ? m[1].toLowerCase() : 'https';
-}
-
-// Derive Baseapi (hostname) and Protocol from the GithubEnterprise Url field,
-// and show the user which GitHub variant that host resolves to. This mirrors
-// go-github's WithEnterpriseURLs exactly (see initializeGithubClient): it only
-// skips appending "/api/v3/" when the host starts with "api." or contains
-// ".api." — GHE.com data residency tenants are reachable at such a bare
-// "https://api.<subdomain>.ghe.com" host. A ".ghe.com" host missing that
-// "api." prefix does NOT get the bare shape — go-github still appends
-// "/api/v3/" to it, which 404s against a real data-residency tenant — so that
-// case is flagged instead of misreported as a working "data residency" host.
-function syncGHEBaseapi() {
-  const urlEl = document.getElementById('f-Url');
-  if (!urlEl) return;
-  const raw = urlEl.value.trim();
-  const protoMatch = raw.match(/^(https?):\/\//i);
-  const protocol = protoMatch ? protoMatch[1].toLowerCase() : 'https';
-  const host = raw.replace(/^https?:\/\//i, '').replace(/\/.*$/, '');
-  const setHidden = (id, val) => {
-    let el = document.getElementById(id);
-    if (!el) { el = document.createElement('input'); el.type = 'hidden'; el.id = id; document.body.appendChild(el); }
-    el.value = val;
-  };
-  setHidden('f-Baseapi', host);
-  setHidden('f-Protocol', protocol);
-
-  const detectEl = document.getElementById('ghe-detect');
-  if (detectEl) {
-    const hasApiPrefix = /^api\./i.test(host) || /\.api\./i.test(host);
-    const isGheComHost = /\.ghe\.com$/i.test(host);
-    if (!host) {
-      detectEl.innerHTML = '';
-    } else if (hasApiPrefix && isGheComHost) {
-      detectEl.innerHTML = '<i class="fas fa-circle-check text-success me-1"></i>Detected: <strong>GitHub Enterprise Cloud</strong> (data residency)';
-    } else if (isGheComHost) {
-      detectEl.innerHTML = '<i class="fas fa-triangle-exclamation text-warning me-1"></i>This looks like a data-residency host, but is missing the required <strong>api.</strong> prefix — try <code>https://api.' + host + '/</code>';
-    } else {
-      detectEl.innerHTML = '<i class="fas fa-circle-check text-success me-1"></i>Detected: <strong>GitHub Enterprise Server</strong>';
-    }
-    detectEl.style.display = host ? '' : 'none';
-  }
-}
-
-function gatherConfig() {
-  const fields = basicFields[currentPlatform] || [];
-  const cfg = {};
-  fields.forEach(f => {
-    cfg[f.id] = document.getElementById('f-'+f.id) ? document.getElementById('f-'+f.id).value.trim() : '';
-  });
-  // File mode: collect multi-directory inputs and scan-subdirs toggle
-  if (currentPlatform === 'File') {
-    const dirs = Array.from(document.querySelectorAll('.file-dir-row input'))
-      .map(el => el.value.trim()).filter(Boolean);
-    cfg.Directory = dirs.join('\n');
-    const scanEl = document.getElementById('file-scanSubDirs');
-    cfg.ScanSubDirs = scanEl ? scanEl.checked : true;
-  }
-  // Bitbucket Cloud: Organization = Workspace (same value, one field removed from UI)
-  if (currentPlatform === 'BitBucket') {
-    cfg.Organization = cfg.Workspace;
-  }
-  // Auto-derive Baseapi and Protocol for GitHub Enterprise from the Url field
-  if (currentPlatform === 'GithubEnterprise') {
-    syncGHEBaseapi();
-    cfg.Baseapi   = (document.getElementById('f-Baseapi')   || {}).value || '';
-    cfg.Protocol  = (document.getElementById('f-Protocol')  || {}).value || 'https';
-  }
-  // Auto-derive Protocol for Azure DevOps Server from the Url field
-  if (currentPlatform === 'AzureServer') {
-    syncAzureServerProtocol();
-    cfg.Protocol = (document.getElementById('f-Protocol') || {}).value || 'https';
-  }
-  // Auto-derive Protocol for GitLab from the Url field (only when a custom URL is set)
-  if (currentPlatform === 'Gitlab' && cfg.Url) {
-    syncGitlabProtocol();
-    const derived = (document.getElementById('f-Protocol') || {}).value;
-    if (derived) cfg.Protocol = derived;
-  }
-  cfg.DefaultBranch = document.getElementById('adv-defaultBranch').checked;
-  cfg.Branch = document.getElementById('adv-branch').value.trim();
-  cfg.Multithreading = document.getElementById('adv-multithreading').checked;
-  cfg.Workers = parseInt(document.getElementById('adv-workers').value) || 10;
-  cfg.NumberWorkerRepos = cfg.Workers;
-  const ctRaw = document.getElementById('adv-cloneTimeout');
-  // Empty/blank field falls back to the default (15); an explicit "0" still disables
-  // the deadline. Treating a cleared field as 0 would silently turn off the very
-  // hang-protection this setting exists for.
-  const ctVal = ctRaw ? ctRaw.value.trim() : '';
-  cfg.CloneTimeout = ctVal === '' ? 15 : (parseInt(ctVal, 10) || 0);
-  cfg.WorkDir = document.getElementById('adv-workDir').value.trim();
-  cfg.FileExclusion = '';
-  const ext = document.getElementById('adv-extExclusion').value.trim();
-  cfg.ExtExclusion = ext ? ext.split(',').map(s=>s.trim()).filter(Boolean) : [];
-  cfg.Org = document.getElementById('adv-org').checked;
-  cfg.ExcludeTests  = document.getElementById('adv-excludeTests').checked;
-  cfg.ExcludeVendor = document.getElementById('adv-excludeVendor').checked;
-  cfg.ExcludeBuild  = document.getElementById('adv-excludeBuild').checked;
-  // Text field already contains preset keywords (kept in sync by syncPresetKeywords)
-  const kwRaw = document.getElementById('adv-folderKeywords').value.trim();
-  cfg.FolderKeywords = kwRaw ? [...new Set(kwRaw.split(',').map(s=>s.trim()).filter(Boolean))] : [];
-  const patRaw = document.getElementById('adv-filePatterns').value.trim();
-  cfg.FileNamePatterns = patRaw ? patRaw.split(',').map(s=>s.trim()).filter(Boolean) : [];
-  cfg.ExcludePaths = [];
-  cfg.Repos = document.getElementById('adv-repos').value.trim();
-  cfg.Project = document.getElementById('adv-project').value.trim();
-  cfg.ResultByFile = true;
-  cfg.ResultAll = true;
-  return cfg;
-}
-
-// ─── Run analysis ──────────────────────────────────────────────────────────
-async function startAnalysis() {
-  // Validate required fields before proceeding
-  if (currentPlatform === 'File') {
-    const orgEl = document.getElementById('f-Organization');
-    if (orgEl && !orgEl.value.trim()) {
-      orgEl.classList.add('is-invalid');
-      let fb = document.getElementById('f-Organization-feedback');
-      if (!fb) {
-        fb = document.createElement('div');
-        fb.id = 'f-Organization-feedback';
-        fb.className = 'invalid-feedback';
-        fb.textContent = 'Organization / Label is required.';
-        orgEl.parentNode.appendChild(fb);
-      }
-      orgEl.focus();
-      orgEl.addEventListener('input', function() {
-        orgEl.classList.remove('is-invalid');
-      }, {once: true});
-      return;
-    }
-  }
-
-  const cfg = gatherConfig();
-  const p = platforms[currentPlatform];
-
-  // Switch to run step
-  document.getElementById('run-icon').innerHTML = '<i class="'+p.icon+'"></i>';
-  document.getElementById('run-platform-name').textContent = p.label;
-  document.getElementById('run-complete-actions').style.display = 'none';
-  document.getElementById('logTerminal').innerHTML = '';
-  document.getElementById('stop-btn').style.display = '';
-  setPhase('identifying', 0);
-  goToStep(3);
-
-  // Start SSE before POST so we don't miss events
-  startSSE();
-
-  try {
-    const res = await fetch('/api/run', {
-      method: 'POST',
-      headers: {'Content-Type':'application/json'},
-      body: JSON.stringify({platform: currentPlatform, config: cfg})
-    });
-    if (!res.ok) {
-      const msg = await res.text();
-      appendLog('ERROR: '+msg, 'err');
-      setPhase('error', 100);
-    }
-  } catch(e) {
-    appendLog('Failed to start: '+e.message, 'err');
-    setPhase('error', 100);
-  }
-}
-
-function startSSE() {
-  if (eventSource) { eventSource.close(); eventSource = null; }
-  eventSource = new EventSource('/api/events');
-  eventSource.onmessage = function(e) {
-    const ev = JSON.parse(e.data);
-    handleEvent(ev);
-  };
-  eventSource.onerror = function() {
-    // Will auto-reconnect
-  };
-}
-
-function handleEvent(ev) {
-  if (ev.type === 'log') {
-    appendLog(ev.message);
-  } else if (ev.type === 'progress') {
-    updateProgress(ev);
-    appendLog(ev.message, 'highlight');
-  } else if (ev.type === 'complete') {
-    updateProgress(ev);
-    appendLog(ev.message, 'success');
-    showComplete(false, ev.message);
-    if (eventSource) { eventSource.close(); eventSource = null; }
-  } else if (ev.type === 'error') {
-    appendLog(ev.message, 'err');
-    showComplete(true, ev.message);
-    if (eventSource) { eventSource.close(); eventSource = null; }
-  }
-}
-
-function updateProgress(ev) {
-  const pct = ev.pct || 0;
-  // Use label (summary) for the bar; fall back to message when label is absent
-  document.getElementById('progress-label').textContent = ev.label || ev.message || '';
-  // Width is managed by setPhase (indeterminate during identifying)
-  if (ev.phase !== 'identifying') {
-    document.getElementById('progressBar').style.width = pct+'%';
-    document.getElementById('progress-pct').textContent = pct+'%';
-  }
-  if (ev.phase) setPhase(ev.phase, pct);
-}
-
-function setPhase(phase, pct) {
-  const badge = document.getElementById('phase-badge');
-  const bar = document.getElementById('progressBar');
-  const pctEl = document.getElementById('progress-pct');
-  const labels = {
-    identifying: '<i class="fas fa-spinner fa-spin fa-sm"></i> Identifying repositories',
-    analyzing:   '<i class="fas fa-spinner fa-spin fa-sm"></i> Analyzing repositories',
-    reporting:   '<i class="fas fa-spinner fa-spin fa-sm"></i> Generating reports',
-    complete:    '<i class="fas fa-check-circle fa-sm"></i> Complete',
-    error:       '<i class="fas fa-times-circle fa-sm"></i> Error',
-    idle:        '<i class="fas fa-circle fa-sm"></i> Idle',
-  };
-  badge.className = 'phase-badge ' + (phase||'identifying');
-  badge.innerHTML = labels[phase] || labels.identifying;
-  if (phase === 'identifying') {
-    bar.classList.add('indeterminate');
-    pctEl.textContent = '';
-  } else {
-    bar.classList.remove('indeterminate');
-    if (pct !== undefined) {
-      bar.style.width = pct+'%';
-      pctEl.textContent = pct+'%';
-    }
-  }
-}
-
-function appendLog(msg, cls) {
-  if (!msg || !msg.trim()) return;
-  const term = document.getElementById('logTerminal');
-  const line = document.createElement('div');
-  line.className = 'log-line' + (cls ? ' '+cls : '');
-  line.textContent = msg;
-  term.appendChild(line);
-  // Cap at 200 nodes to prevent DOM bloat and layout-reflow freezes
-  while (term.children.length > 200) {
-    term.removeChild(term.firstChild);
-  }
-  term.scrollTop = term.scrollHeight;
-}
-
-async function stopAnalysis() {
-  document.getElementById('stop-btn').disabled = true;
-  try {
-    await fetch('/api/stop', {method:'POST'});
-  } catch(e) {}
-}
-
-function showComplete(isError, msg) {
-  document.getElementById('stop-btn').style.display = 'none';
-  const panel = document.getElementById('run-complete-actions');
-  const icon = document.getElementById('result-icon');
-  const title = document.getElementById('result-title');
-  const msgEl = document.getElementById('result-msg');
-
-  if (isError) {
-    icon.textContent = '❌';
-    title.style.color = '#f87171';
-    title.textContent = 'Analysis Failed';
-    msgEl.textContent = msg || 'Check the log above for details.';
-    setPhase('error', 100);
-  } else {
-    icon.textContent = '✅';
-    title.style.color = '#86efac';
-    title.textContent = 'Analysis Complete!';
-    msgEl.textContent = 'Results are ready. Click "View Results" to open the dashboard.';
-    setPhase('complete', 100);
-  }
-  panel.style.display = '';
-  document.getElementById('progressBar').style.width = '100%';
-  document.getElementById('progress-pct').textContent = '100%';
-}
-
-// ─── View Results ──────────────────────────────────────────────────────────
-// The dashboard runs beside this page, so open it on the host this page came
-// from: "localhost" would point at the user's own machine when GoLC runs
-// elsewhere, such as in Docker on a remote host.
-function resultsURL(port) {
-  return 'http://' + location.hostname + ':' + port;
-}
-
-async function viewResults() {
-  try {
-    const res = await fetch('/api/open-results', {method:'POST'});
-    const data = await res.json();
-    window.open(resultsURL(data.port || {{.ResultsAllPort}}), '_blank');
-  } catch(e) {
-    window.open(resultsURL({{.ResultsAllPort}}), '_blank');
-  }
-}
-
-function escHtml(s) {
-  return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
-}
-</script>
-</body>
-</html>`

@@ -20,8 +20,9 @@ go build -tags=resultsall -o "$WS/ResultsAll"    ResultsAll.go              # da
 ```
 
 `golc.go` carries `//go:build launcher || engine`; the `engine` tag exists so the root
-package's scanner tests can compile without the UI — `go test -tags=engine .` for
-`golc*_test.go`, `go test -tags=resultsall .` for `ResultsAll_test.go` and
+package's scanner tests can compile without the UI — `go test -tags=engine,launcher .` for
+`golc*_test.go` (with `launcher` too, so `golc-launcher_test.go` is included), `go test
+-tags=resultsall .` for `ResultsAll_test.go` and
 `deselection_test.go`.
 
 Both binaries `chdir` to their own directory, so `Results/`, `Logs/` and `config.json` sit
@@ -32,8 +33,8 @@ scan into the repo checkout. `./golc-launcher --version` reports the stamped rel
 
 **This is the only route worth verifying**, because it is the only one customers use, and
 because a hand-written `config.json` silently measures a *different product*.
-`golc-launcher.go` ships three folder-exclusion presets **on by default** (test / vendor /
-build keywords) plus `DEFAULT_FILE_PATTERNS`. A config copied from `config_sample.json`
+The page (`templates/launcher.html`) leaves out four groups **by default** (tests and docs,
+third-party code, build output, generated files). A config copied from `config_sample.json`
 leaves `FolderKeywords` and `FileNamePatterns` empty, so it measures GoLC with its defaults
 switched off.
 
@@ -53,7 +54,7 @@ PORT=$(sed -n 's#.*localhost:\([0-9]*\).*#\1#p' launcher.log)
 ```
 
 Then `POST /api/run` with `{"Platform":…,"Config":…}` — exactly what the page's
-`gatherConfig()` sends. Send the two exclusion lists as the browser would, or you are back
+`readForm()` sends. Send the two exclusion lists as the browser would, or you are back
 to measuring defaults-off:
 
 ```jsonc
@@ -63,17 +64,19 @@ to measuring defaults-off:
   "Multithreading":true,"Workers":10,"NumberWorkerRepos":10,"WorkDir":"","CloneTimeout":15,
   "FileExclusion":"","ExtExclusion":[],"ExcludePaths":[],"Org":true,
   "ExcludeTests":true,"ExcludeVendor":true,"ExcludeBuild":true,
+  "ExcludeGenerated":true,
   "FolderKeywords":["test","tests","spec","specs","e2e","testdata","fixtures","mock",
     "mocks","integration","doc","docs","vendor","node_modules","bower_components",
     "third_party","external","dist","build","out","target","bin","coverage"],
   "FileNamePatterns":["*_test.*","test_*.*","*.test.*","*.spec.*","*_spec.*","*Test.*",
-    "*Tests.*","*.min.*"],
+    "*Tests.*","*.min.*","*.Designer.*","*.g.cs","*.generated.*","*.pb.go","*_pb2.py",
+    "*.pb.cc","*.pb.h"],
   "ResultByFile":true,"ResultAll":true}}
 ```
 
-Copy both lists from `PRESET_*_KEYWORDS` / `DEFAULT_FILE_PATTERNS` in `golc-launcher.go`
+Copy both lists from `groups` in `templates/launcher.html`
 rather than from here, and say in any write-up which configuration produced a figure.
-`ExcludeTests` / `ExcludeVendor` / `ExcludeBuild` are only persisted checkbox state — the
+The `Exclude*` flags only record each group's Leave out / Count choice — the
 engine reads `FolderKeywords`, `FileNamePatterns`, `ExtExclusion` and `ExcludePaths`.
 
 Then poll until it finishes:
@@ -82,9 +85,11 @@ Then poll until it finishes:
 until curl -s localhost:$PORT/api/status | grep -q '"running":false'; do sleep 3; done
 ```
 
-`/api/status` returns `{running, phase, current, total, pct, error}`, with `phase` walking
-`idle → identifying → analyzing → reporting → complete` (or `error`). `/api/events` is the
-SSE stream the page consumes and replays its buffer to a late subscriber, so it is the
+`/api/status` is what the page polls: `running`, `stopped`, `phase`, `current`, `total`,
+`skipped`, `error`, `elapsedMs`, and `active`, the repositories in progress with their step.
+`phase` walks `idle → identifying → analyzing → reporting → complete` (or `error`). The steps
+come from the log lines `logRepoStep` writes in `golc.go`. `/api/summary` gives the outcome. `/api/events` is the
+SSE stream behind the page's log and replays its buffer to a late subscriber, so it is the
 better surface when the *progress reporting itself* is what changed.
 
 What the route does that a script would forget: `/api/run` merges your `Config` over

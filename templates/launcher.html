@@ -1,0 +1,966 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <title>GoLC</title>
+    {{template "head"}}
+    <style>
+      h1 { font-size:34px; line-height:1.15; font-weight:650; letter-spacing:-.02em; }
+      h1:focus { outline:none; }
+      small { display:block; color:var(--muted); font-size:12.5px; }
+      .icon { width:20px; height:20px; flex:none; color:var(--navy); }
+      .nav { min-height:50px; }
+      .nav button.dl { background:none; cursor:pointer; }
+      .nav button.dl:hover { background:#1b3c5c; }
+      .lead { font-size:16px; margin:8px 0 0; color:var(--muted); }
+      .go { background:var(--blue); border-color:var(--blue); color:#fff; font-weight:600; font-size:14px; padding:9px 22px; }
+      .go:hover { background:#005f9a; }
+      .actions { display:flex; flex-wrap:wrap; align-items:center; gap:10px; margin-top:16px; }
+      .actions .btn:not(.go) { font-size:14px; padding:9px 14px; }
+
+      .platform { display:flex; gap:12px; align-items:center; width:calc(100% + 20px); margin:2px -10px; padding:8px 10px; border:0; border-radius:6px;
+                  background:none; color:inherit; text-align:left; cursor:pointer; }
+      .platform:hover { background:#f1f5f8; }
+      .platform b { font-weight:500; }
+      .platform[aria-pressed=true] { background:var(--tint); }
+      .platform[aria-pressed=true] b { font-weight:650; }
+      aside dl { margin:14px 0 0; }
+      aside dt { color:var(--muted); font-size:13px; border-top:1px solid var(--line); padding-top:9px; }
+      aside dd { margin:1px 0 10px; font-weight:500; overflow-wrap:anywhere; }
+      .how { max-width:680px; }
+      .how ol { margin:0; padding-left:20px; display:grid; gap:10px; }
+
+      .grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:16px 20px; align-items:start; }
+      .field .label { display:flex; align-items:center; gap:7px; font-size:13px; font-weight:600; }
+      .field input, .field select, .folder input { display:block; width:100%; margin:5px 0 4px; padding:8px 10px; border:1px solid var(--border); border-radius:6px; background:#fff; color:inherit; font:inherit; height:39px; }
+      .field input[aria-invalid=true] { border-color:#b3261e; }
+      .field .error { color:#b3261e; }
+      ::placeholder { color:#6b7a89; opacity:1; }
+      .check { display:flex; align-items:center; gap:9px; font-size:13px; margin-top:12px; width:fit-content; }
+      .folders { margin-top:18px; max-width:820px; }
+      .folder { display:flex; gap:8px; align-items:center; }
+      .folder .btn { padding:8px 12px; }
+
+      .tip { position:relative; display:inline-flex; }
+      .tip > button { width:17px; height:17px; padding:0; border:0; border-radius:50%; background:var(--tint); color:var(--link); font:700 11px/17px Georgia,serif; cursor:pointer; }
+      .tip:hover > button, .tip:focus-within > button { background:var(--blue); color:#fff; }
+      .tip > div { display:none; position:absolute; z-index:20; left:27px; top:-12px; width:340px; padding:12px 14px; background:#fff; border:1px solid var(--border); border-radius:8px;
+                   box-shadow:0 8px 28px rgba(11,39,66,.22); font-size:13px; font-weight:400; }
+      .tip:hover > div, .tip:focus-within > div { display:block; }
+      /* Opens upwards here: beside or below it would cover the next field's own info button. */
+      #optional .tip > div { top:auto; bottom:25px; left:-90px; }
+      .tip p { margin:0; }
+      .tip p + b { display:block; margin-top:12px; }
+      .tip code { white-space:nowrap; }
+      .entered { color:var(--muted); }
+      .entered code { color:var(--text); border:1px solid var(--border); border-radius:5px; padding:3px 8px; margin-left:4px; font-size:14px; }
+      .effect { display:grid; grid-template-columns:1.15fr 1fr; gap:0 16px; margin-top:12px; }
+      .effect > div > b { display:inline-block; border:1px solid var(--border); border-radius:5px; padding:2px 9px; font-size:12px; color:var(--muted); }
+      .effect > div:first-child > b { background:var(--blue); border-color:var(--blue); color:#fff; }
+      .effect ul { list-style:none; margin:8px 0 0; padding:0; }
+      .effect li { display:flex; align-items:center; gap:7px; padding:3px 0; }
+      .effect .icon { width:15px; height:15px; color:var(--muted); }
+      mark { background:#ffe08a; color:inherit; border-radius:3px; padding:1px 0; }
+
+      #optional > summary { display:flex; align-items:center; gap:12px; font-size:17px; font-weight:700; cursor:pointer; list-style:none; }
+      #optional > summary::-webkit-details-marker { display:none; }
+      #optional > summary::before { content:""; width:8px; height:8px; margin:0 4px 0 2px; border:solid var(--link); border-width:0 2px 2px 0; transform:rotate(-45deg); }
+      #optional[open] > summary::before { transform:rotate(45deg); margin-top:-4px; }
+      #optional section { border-top:1px solid var(--line); margin-top:18px; padding-top:16px; }
+      #optional h3 { font-size:15px; margin-bottom:12px; }
+      .group-row { display:flex; justify-content:space-between; align-items:center; gap:8px 20px; max-width:720px; padding:9px 0; border-bottom:1px solid var(--line); }
+      .choice { display:inline-flex; flex:none; border:1px solid var(--border); border-radius:6px; overflow:hidden; margin:0; padding:0; }
+      .choice label { position:relative; cursor:pointer; }
+      .choice input { position:absolute; inset:0; opacity:0; margin:0; cursor:pointer; }
+      .choice span { display:block; padding:5px 11px; font-size:13px; color:var(--muted); background:#fff; }
+      .choice label + label span { border-left:1px solid var(--border); }
+      .choice input:checked + span { background:var(--blue); color:#fff; font-weight:600; }
+      .choice input:focus-visible + span { outline:2px solid var(--navy); outline-offset:-3px; }
+      #groups + .grid { margin-top:18px; }
+      .start { position:sticky; bottom:0; padding:16px 0; background:#f8f9fa; margin-top:4px; }
+
+      .top { display:flex; gap:32px; align-items:stretch; }
+      .big em { font-size:28px; font-weight:500; letter-spacing:0; }
+      .phases { margin:0 0 0 auto; min-width:300px; background:#fff; border:1px solid var(--line); border-radius:8px; padding:8px 16px; font-size:13px; list-style:none; }
+      .phases li { display:flex; gap:10px; align-items:center; margin:6px 0; color:var(--muted); }
+      .phases b { color:var(--text); font-weight:600; }
+      .phases i { font-style:normal; font-size:12px; font-weight:600; width:22px; height:22px; border-radius:50%; display:grid; place-items:center; background:var(--track); flex:none; }
+      .phases .now i { background:var(--blue); color:#fff; }
+      .phases .past i { background:var(--tint); color:var(--link); }
+      .bar { display:block; height:10px; margin-top:22px; border-radius:5px; background:var(--track); overflow:hidden; }
+      .bar i { display:block; height:10px; border-radius:5px; background:var(--blue); transition:width .4s; }
+      .bar.moving i { width:28% !important; animation:slide 2s ease-in-out infinite alternate; }
+      #progress td { height:41px; }
+      #progress td b { font-weight:600; }
+      .step { white-space:nowrap; width:240px; }
+      .step > span { display:inline-block; width:78px; }
+      .step i { display:inline-block; width:30px; height:6px; margin-right:3px; border-radius:3px; background:var(--track); vertical-align:middle; }
+      .step .past { background:var(--blue); }
+      .step .now { background:var(--blue); animation:pulse 1.4s ease-in-out infinite; }
+      #recent { margin:12px 8px 0; font-size:13px; color:var(--muted); }
+      @keyframes pulse { 50% { opacity:.35; } }
+      @keyframes slide { from { margin-left:0; } to { margin-left:72%; } }
+      @media (prefers-reduced-motion:reduce) { .step .now, .bar.moving i { animation:none; } }
+
+      .ready { display:flex; justify-content:space-between; align-items:center; gap:16px 32px; background:var(--tint); border-color:#c4deee; }
+      .ready p { margin:4px 0 0; color:var(--muted); }
+      .problem { border-color:#b3261e; }
+      .problem p { margin:0; max-width:75ch; font-size:15px; overflow-wrap:anywhere; }
+      .log summary { color:var(--link); cursor:pointer; width:fit-content; }
+      #log { margin:14px 0 0; padding:12px 14px; height:360px; overflow:auto; background:#f3f6f9; border:1px solid var(--line); border-radius:6px;
+             font:12px/1.7 ui-monospace,Menlo,Consolas,monospace; color:var(--muted); white-space:pre-wrap; overflow-wrap:anywhere; }
+      #log .progress { color:var(--text); }
+      #log .error { color:#b3261e; }
+
+      @media (max-width:900px) {
+        .grid { grid-template-columns:minmax(0,1fr); }
+        .top { flex-direction:column; gap:12px; }
+        .phases { margin:0; }
+        #platforms { order:-2; border-top:0; border-bottom:1px solid var(--line); }
+        .ready { flex-direction:column; align-items:flex-start; }
+        .step { width:auto; }
+        .step > span { display:block; width:auto; }
+        .step i { width:20px; }
+        .tip > div, #optional .tip > div { left:-90px; width:min(300px,72vw); }
+        .tip > div { top:26px; }
+      }
+      @media (max-width:480px) {
+        .group-row { flex-direction:column; align-items:flex-start; }
+      }
+    </style>
+  </head>
+  <body>
+    {{/* Brand icons: Font Awesome Free 5.15.4, CC BY 4.0. See NOTICE.txt. */}}
+    <svg hidden>
+      <symbol id="i-github" viewBox="0 0 496 512"><path fill="currentColor" d="M165.9 397.4c0 2-2.3 3.6-5.2 3.6-3.3.3-5.6-1.3-5.6-3.6 0-2 2.3-3.6 5.2-3.6 3-.3 5.6 1.3 5.6 3.6zm-31.1-4.5c-.7 2 1.3 4.3 4.3 4.9 2.6 1 5.6 0 6.2-2s-1.3-4.3-4.3-5.2c-2.6-.7-5.5.3-6.2 2.3zm44.2-1.7c-2.9.7-4.9 2.6-4.6 4.9.3 2 2.9 3.3 5.9 2.6 2.9-.7 4.9-2.6 4.6-4.6-.3-1.9-3-3.2-5.9-2.9zM244.8 8C106.1 8 0 113.3 0 252c0 110.9 69.8 205.8 169.5 239.2 12.8 2.3 17.3-5.6 17.3-12.1 0-6.2-.3-40.4-.3-61.4 0 0-70 15-84.7-29.8 0 0-11.4-29.1-27.8-36.6 0 0-22.9-15.7 1.6-15.4 0 0 24.9 2 38.6 25.8 21.9 38.6 58.6 27.5 72.9 20.9 2.3-16 8.8-27.1 16-33.7-55.9-6.2-112.3-14.3-112.3-110.5 0-27.5 7.6-41.3 23.6-58.9-2.6-6.5-11.1-33.3 2.6-67.9 20.9-6.5 69 27 69 27 20-5.6 41.5-8.5 62.8-8.5s42.8 2.9 62.8 8.5c0 0 48.1-33.6 69-27 13.7 34.7 5.2 61.4 2.6 67.9 16 17.7 25.8 31.5 25.8 58.9 0 96.5-58.9 104.2-114.8 110.5 9.2 7.9 17 22.9 17 46.4 0 33.7-.3 75.4-.3 83.6 0 6.5 4.6 14.4 17.3 12.1C428.2 457.8 496 362.9 496 252 496 113.3 383.5 8 244.8 8zM97.2 352.9c-1.3 1-1 3.3.7 5.2 1.6 1.6 3.9 2.3 5.2 1 1.3-1 1-3.3-.7-5.2-1.6-1.6-3.9-2.3-5.2-1zm-10.8-8.1c-.7 1.3.3 2.9 2.3 3.9 1.6 1 3.6.7 4.3-.7.7-1.3-.3-2.9-2.3-3.9-2-.6-3.6-.3-4.3.7zm32.4 35.6c-1.6 1.3-1 4.3 1.3 6.2 2.3 2.3 5.2 2.6 6.5 1 1.3-1.3.7-4.3-1.3-6.2-2.2-2.3-5.2-2.6-6.5-1zm-11.4-14.7c-1.6 1-1.6 3.6 0 5.9 1.6 2.3 4.3 3.3 5.6 2.3 1.6-1.3 1.6-3.9 0-6.2-1.4-2.3-4-3.3-5.6-2z"/></symbol>
+      <symbol id="i-gitlab" viewBox="0 0 512 512"><path fill="currentColor" d="M105.2 24.9c-3.1-8.9-15.7-8.9-18.9 0L29.8 199.7h132c-.1 0-56.6-174.8-56.6-174.8zM.9 287.7c-2.6 8 .3 16.9 7.1 22l247.9 184-226.2-294zm160.8-88l94.3 294 94.3-294zm349.4 88l-28.8-88-226.3 294 247.9-184c6.9-5.1 9.7-14 7.2-22zM425.7 24.9c-3.1-8.9-15.7-8.9-18.9 0l-56.6 174.8h132z"/></symbol>
+      <symbol id="i-bitbucket" viewBox="0 0 512 512"><path fill="currentColor" d="M22.2 32A16 16 0 0 0 6 47.8a26.35 26.35 0 0 0 .2 2.8l67.9 412.1a21.77 21.77 0 0 0 21.3 18.2h325.7a16 16 0 0 0 16-13.4L505 50.7a16 16 0 0 0-13.2-18.3 24.58 24.58 0 0 0-2.8-.2L22.2 32zm285.9 297.8h-104l-28.1-147h157.3l-25.2 147z"/></symbol>
+      <symbol id="i-microsoft" viewBox="0 0 448 512"><path fill="currentColor" d="M0 32h214.6v214.6H0V32zm233.4 0H448v214.6H233.4V32zM0 265.4h214.6V480H0V265.4zm233.4 0H448V480H233.4V265.4z"/></symbol>
+      <symbol id="i-folder" viewBox="0 0 16 16"><path d="M1.5 3.5h4.2l1.6 1.8h7.2v7.7h-13z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></symbol>
+      <symbol id="i-file" viewBox="0 0 16 16"><path d="M3.5 1.5h6l3 3v10h-9zM9.5 1.5v3h3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></symbol>
+    </svg>
+
+    <nav class="nav">
+      <a href="/"><img src="/dist/img/golc-logo-reversed.svg" alt="GoLC"></a>
+      <button type="button" class="dl" id="stopScan" hidden>Stop scan</button>
+      <button type="button" class="dl" id="newScan" hidden>New scan</button>
+    </nav>
+
+    <div class="page">
+      <aside id="platforms" aria-labelledby="platformsTitle">
+        <h2 id="platformsTitle">Where is your code?</h2>
+        <p>Choose one to set up the scan</p>
+        <div id="platformList"></div>
+      </aside>
+      <aside id="settings" aria-labelledby="settingsTitle" hidden>
+        <h2 id="settingsTitle">This scan</h2>
+        <p>The settings it uses</p>
+        <dl id="settingsList"></dl>
+      </aside>
+
+      <main>
+        <div id="screen-start">
+          <h1 tabindex="-1">Count your lines of code</h1>
+          <p class="lead">Choose where your code is to begin.</p>
+          <section class="card how">
+            <header><h2>How it works</h2></header>
+            <ol>
+              <li><b>Connect.</b> Enter an access token that can read your repositories. Local folders need none.</li>
+              <li><b>Count.</b> GoLC clones each repository, counts its lines and deletes the copy.</li>
+              <li><b>Review.</b> Leave out languages, repositories or folders, then download the report.</li>
+            </ol>
+          </section>
+        </div>
+
+        <form id="screen-setup" autocomplete="off" novalidate hidden>
+          <div class="muted" id="setupPlatform"></div>
+          <h1 tabindex="-1">Set up the scan</h1>
+          <section class="card">
+            <header><h2 id="connectionTitle">Connection</h2></header>
+            <div class="grid" id="connection"></div>
+            <label class="check" id="personalRow"><input type="checkbox" id="personal"> This is a personal account, not an organization</label>
+            <div class="folders" id="foldersRow">
+              <h3>Folders to count</h3>
+              <small>Each is counted and reported separately.</small>
+              <div id="folders"></div>
+              <button type="button" class="btn" id="addFolder">Add a folder</button>
+              <label class="check"><input type="checkbox" id="scanSubDirs"> Count each subfolder as its own repository</label>
+              <small>For a folder that holds several projects, such as <code>~/repos</code></small>
+            </div>
+          </section>
+
+          <details class="card" id="optional">
+            <summary>Optional settings</summary>
+            <section id="scopeSection">
+              <h3>Repositories and branch</h3>
+              <div class="grid" id="scope"></div>
+            </section>
+            <section>
+              <h3>What to leave out</h3>
+              <div id="groups"></div>
+              <div class="grid" id="others"></div>
+            </section>
+            <section id="speedSection">
+              <h3>Speed and disk space</h3>
+              <div class="grid" id="speed"></div>
+            </section>
+          </details>
+          <div class="start"><button type="submit" class="btn go">Start scan</button></div>
+        </form>
+
+        <div id="screen-run" hidden>
+          <div class="top">
+            <div>
+              <div class="muted scan-name"></div>
+              <h1 tabindex="-1" id="runTitle">Scanning</h1>
+              <div class="muted" id="runLabel"></div>
+            </div>
+            <div class="tile"><div class="muted small">Running for</div><div class="n" id="runTime"></div></div>
+            <ol class="phases" id="phases"></ol>
+          </div>
+          <span class="bar" id="bar"><i></i></span>
+          <section class="card" id="progress">
+            <header><h2>In progress</h2><span class="muted small" id="waiting"></span></header>
+            <table>
+              <thead><tr><th>Repository</th><th>Step</th><th class="num">Time</th></tr></thead>
+              <tbody id="active"></tbody>
+            </table>
+            <p id="recent"></p>
+          </section>
+        </div>
+
+        <div id="screen-done" hidden>
+          <div class="top">
+            <div>
+              <div class="muted scan-name"></div>
+              <h1 class="big" tabindex="-1" id="doneLines">–</h1>
+              <div class="muted">lines of code</div>
+            </div>
+            <div class="tile"><div class="muted small" id="doneUnit"></div><div class="n" id="doneCount"></div><div class="muted small" id="doneFound"></div></div>
+            <div class="tile"><div class="muted small">Took</div><div class="n" id="doneTime"></div></div>
+          </div>
+          <section class="card ready">
+            <div>
+              <h2>Your results are ready</h2>
+              <p>See every repository and language, leave out what should not count, and download the PDF.</p>
+            </div>
+            <button type="button" class="btn go" id="viewResults" data-port="{{.ResultsAllPort}}">View results</button>
+          </section>
+        </div>
+
+        <div id="screen-failed" hidden>
+          <div class="muted scan-name"></div>
+          <h1 tabindex="-1" id="failedTitle">The scan failed</h1>
+          <section class="card" id="failedCard">
+            <p id="failedReason"></p>
+            <div class="actions">
+              <button type="button" class="btn go" id="tryAgain">Try again</button>
+              <button type="button" class="btn" id="changeSettings">Change settings</button>
+            </div>
+          </section>
+        </div>
+
+        <section class="card" id="skipped" hidden>
+          <header><h2 id="skippedTitle">Could not be analyzed</h2><span class="muted small">Not in the total</span></header>
+          <div class="scroll">
+            <table>
+              <thead><tr><th>Repository</th><th>Branch</th><th>Reason</th></tr></thead>
+              <tbody id="skippedList"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <details class="card log" id="logCard" hidden>
+          <summary>Show the log</summary>
+          <div id="log"></div>
+          <div class="actions" id="debugLog"><a class="btn" href="/api/download-debug" download="debug.log">Download debug log</a></div>
+        </details>
+      </main>
+    </div>
+
+    <output id="status" aria-live="polite"></output>
+
+    <script>
+      const byId = id => document.getElementById(id);
+
+      // Builds an element. Text is always set as text, never as HTML.
+      function el(tag, props, ...children) {
+        const node = document.createElement(tag);
+        for (const [name, value] of Object.entries(props || {})) {
+          if (name in node) node[name] = value; else node.setAttribute(name, value);
+        }
+        node.append(...children.filter(child => child !== null && child !== undefined));
+        return node;
+      }
+
+      function icon(name) {
+        const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        const use = document.createElementNS('http://www.w3.org/2000/svg', 'use');
+        svg.setAttribute('class', 'icon');
+        svg.setAttribute('aria-hidden', 'true');
+        use.setAttribute('href', '#i-' + name);
+        svg.append(use);
+        return svg;
+      }
+
+      // "Scope: `repo`" with the part in backquotes as code.
+      function withCode(text) {
+        return text.split('`').map((part, i) => i % 2 ? el('code', null, part) : part);
+      }
+
+      /* ── Platforms and their fields ── */
+
+      const ORGANIZATION = {id:'Organization', label:'Organization', placeholder:'your-org'};
+      const token = (info, label = 'Access token') => ({id:'AccessToken', label, secret:true, info});
+
+      const platforms = {
+        Github: {
+          name:'GitHub.com', where:'Cloud', icon:'github', names:'Names',
+          fields:[
+            {id:'Users', label:'Username', placeholder:'your-github-login'},
+            token([['Classic token', 'Scope: `repo`. If the organization uses SAML SSO, authorize the token with Configure SSO.'],
+                   ['Fine-grained token', 'Contents: Read and Metadata: Read, with the organization as resource owner.']]),
+            ORGANIZATION,
+          ],
+        },
+        GithubEnterprise: {
+          name:'GitHub Enterprise', where:'Your own server or GHE.com', icon:'github', names:'Names',
+          fields:[
+            {id:'Users', label:'Username', placeholder:'your-login'},
+            token([['Classic token', 'Scope: `repo`'], ['Fine-grained token', 'Contents: Read and Metadata: Read']]),
+            ORGANIZATION,
+            {id:'Url', label:'Server URL', placeholder:'https://github.yourcompany.com/',
+             info:[['Your own server', '`github.mycompany.com`'], ['GHE.com with data residency', '`api.mycompany.ghe.com`']]},
+          ],
+        },
+        Gitlab: {
+          name:'GitLab', where:'gitlab.com or your own server', icon:'gitlab',
+          fields:[
+            {id:'Users', label:'Username', placeholder:'your-gitlab-login'},
+            token([['Token scopes', '`read_api` and `read_repository`']]),
+            {id:'Organization', label:'Groups', placeholder:'All groups you can access', hint:'Names as in the group’s URL, separated by commas'},
+            {id:'Url', label:'Server URL', placeholder:'https://gitlab.com/', value:'https://gitlab.com/', hint:'Change it for your own server'},
+          ],
+        },
+        BitBucket: {
+          name:'Bitbucket Cloud', where:'Cloud', icon:'bitbucket', names:'Slugs', project:true,
+          fields:[
+            {id:'Users', label:'Email address', placeholder:'you@example.com'},
+            token([['API token scopes', '`read:repository:bitbucket` and `read:project:bitbucket`']], 'API token'),
+            {id:'Workspace', label:'Workspace', placeholder:'my-workspace', hint:'The slug from its URL'},
+          ],
+        },
+        BitBucketSRV: {
+          name:'Bitbucket Data Center', where:'Your own server', icon:'bitbucket', names:'Slugs', project:true,
+          fields:[
+            token([['HTTP access token', 'Project: Read and Repository: Read. It can be a personal, project or repository token.']]),
+            ORGANIZATION,
+            {id:'Url', label:'Server URL', placeholder:'https://bitbucket.yourcompany.com/'},
+          ],
+        },
+        Azure: {
+          name:'Azure DevOps', where:'Cloud', icon:'microsoft', names:'Names', project:true,
+          fields:[
+            token([['Personal access token', 'Code: Read and Project and Team: Read. Create it for this organization only.']]),
+            ORGANIZATION,
+          ],
+        },
+        AzureServer: {
+          name:'Azure DevOps Server', where:'Your own server', icon:'microsoft', names:'Names', project:true,
+          fields:[
+            token([['Personal access token', 'Code: Read and Project and Team: Read'],
+                   ['Password', 'Only to sign in with a Windows (NTLM) account, together with its username.']], 'Access token or password'),
+            {id:'Users', label:'Windows username', placeholder:String.raw`DOMAIN\username`, hint:'Leave empty when using a token'},
+            {id:'Organization', label:'Collection', placeholder:'DefaultCollection', value:'DefaultCollection',
+             info:[['Where to find it', 'It comes right before the project in the URL: `/DefaultCollection/my-project`']]},
+            {id:'Url', label:'Server URL', placeholder:'https://azuredevops.yourcompany.com/'},
+          ],
+        },
+        File: {
+          name:'Local folders', where:'On this computer', icon:'folder',
+          fields:[{id:'Organization', label:'Organization', placeholder:'my-org', hint:'Shown on the report', required:true}],
+        },
+      };
+      const isGitHub = key => key === 'Github' || key === 'GithubEnterprise';
+
+      /* ── What is left out by default ──
+         Folder names and file name patterns, by group. Together they approximate what
+         SonarQube counts.
+
+         'doc', 'docs' and the singular 'mock' are here to match SonarQube, which classifies a
+         file as a test - and so leaves it out of ncloc - when any directory on its path is
+         named doc, docs, test, tests, mock or mocks.
+
+         Deliberately NOT extended with the .NET suffixes ('unittests', 'integrationtests', ...)
+         even though folder matching never splits camelCase, so 'Foo.Tests' is caught by 'tests'
+         while 'Foo.UnitTests' is not. Measured over five real projects and 2.0M lines of
+         SonarQube ncloc, adding them made accuracy worse, not better: they discarded 28,598
+         lines SonarQube counts, and on sonarlint-visualstudio a whole-repo scan went from 1.04x
+         SonarQube to 0.78x - trading a 4% over-count for a 22% under-count, which is the more
+         dangerous direction for sizing a licence. This list is already the aggressive part of
+         GoLC; see pkg/analyzer/analyzer_test.go for what it costs today.
+
+         Wildcards on both sides make one file pattern span every language that shares the
+         convention (*_test.* = Go/Python/Rust/C++/Ruby tests).
+
+         Generated code is what every build-integrated scanner leaves out of ncloc because the
+         build model tells it what a generator produced. GoLC has no build model, so it has to
+         recognise the naming conventions instead: *.Designer.* (WinForms and resx designers),
+         *.g.cs (XAML), *.generated.*, and the protobuf outputs. Only files a generator writes
+         carry these names, so there is nothing to weigh against. Generated code with no naming
+         convention stays uncatchable - SonarQube's own sonar-ws module holds 13,796 lines of
+         protobuf-generated Java under ordinary names like CheckPatRequest.java. */
+      const groups = [
+        {id:'ExcludeTests', name:'Tests and docs', short:'tests and docs', about:'Folders like test, spec, mock and docs; files like *_test.*',
+         folders:['test','tests','spec','specs','e2e','testdata','fixtures','mock','mocks','integration','doc','docs'],
+         files:['*_test.*','test_*.*','*.test.*','*.spec.*','*_spec.*','*Test.*','*Tests.*']},
+        {id:'ExcludeVendor', name:'Third-party code', short:'third-party code', about:'Folders like vendor, node_modules and third_party',
+         folders:['vendor','node_modules','bower_components','third_party','external'], files:[]},
+        {id:'ExcludeBuild', name:'Build output', short:'build output', about:'Folders like dist, build, target and coverage',
+         folders:['dist','build','out','target','bin','coverage'], files:[]},
+        {id:'ExcludeGenerated', name:'Generated files', short:'generated files', about:'Files like *.generated.*, *.Designer.* and *.pb.go',
+         folders:[], files:['*.min.*','*.Designer.*','*.g.cs','*.generated.*','*.pb.go','*_pb2.py','*.pb.cc','*.pb.h']},
+      ];
+
+      // What entering something in a field leaves out, and what it does not. [part] is the match.
+      const examples = {
+        folders:{icon:'folder', entered:'[legacy]', out:['[legacy]','[legacy]-api','my_[legacy]_code'], counted:['legacycode','payments']},
+        files:{icon:'file', entered:'*[.mock.]*', out:['user[.mock.]ts','api[.mock.]js'], counted:['user.ts','user-mock.ts']},
+        extensions:{icon:'file', entered:'[.css]', out:['style[.css]','print[.css]'], counted:['style.scss','index.js']},
+      };
+
+      function example({icon:kind, entered, out, counted}) {
+        const marked = text => el('code', null, ...text.split(/[[\]]/).map((part, i) => i % 2 ? el('mark', null, part) : part));
+        const list = names => el('ul', null, ...names.map(name => el('li', null, icon(kind), marked(name))));
+        return [
+          el('div', {className:'entered'}, 'If you enter ', marked(entered)),
+          el('div', {className:'effect'},
+            el('div', null, el('b', null, 'Leave out'), list(out)),
+            el('div', null, el('b', null, 'Count'), list(counted))),
+        ];
+      }
+
+      /* ── Form ── */
+
+      function tip(label, content) {
+        return el('span', {className:'tip'}, el('button', {type:'button', 'aria-label':'About ' + label}, 'i'), el('div', {role:'note'}, ...content));
+      }
+
+      function field({id, label, info, about, hint, ...input}, control) {
+        const content = about || (info || []).flatMap(([title, text]) => [el('b', null, title), el('p', null, ...withCode(text))]);
+        const box = control || el('input', {type:'text', spellcheck:false, ...input});
+        box.id = 'f-' + id;
+        return el('div', {className:'field'},
+          el('div', {className:'label'}, el('label', {htmlFor:box.id}, label), content.length ? tip(label, content) : null),
+          box,
+          hint ? el('small', null, hint) : null);
+      }
+
+      const value = id => byId('f-' + id)?.value.trim() ?? '';
+      const list = text => text.split(',').map(part => part.trim()).filter(Boolean);
+      // The config GoLC ships with holds examples for the user to replace. They are not values.
+      const isExample = text => /^X+$|yourcompany|your-bitbucket-server|^\/path\/to\/your\//.test(text);
+      const saved = text => !text || isExample(text) ? '' : text;
+
+      function connectionField({secret, value:initial, required, ...definition}, config) {
+        const current = saved(config[definition.id]) || initial || '';
+        const node = field({...definition, type:secret ? 'password' : 'text', value:current,
+                            placeholder:definition.placeholder || (secret ? '••••••••••••••••••••' : '')});
+        const input = node.querySelector('input');
+        if (required) input.required = true;
+        if (secret) {
+          input.autocomplete = 'off';
+          input.dataset.lpignore = 'true';
+          input.dataset['1pIgnore'] = '';
+          // A saved token cannot be read, so typing replaces it instead of adding to it.
+          if (current) input.addEventListener('focus', () => { input.value = ''; }, {once:true});
+        }
+        return node;
+      }
+
+      function addFolder(path = '') {
+        const input = el('input', {type:'text', value:path, spellcheck:false, placeholder:String.raw`/path/to/project  or  C:\path\to\project`, 'aria-label':'Folder path'});
+        const remove = el('button', {type:'button', className:'btn'}, 'Remove');
+        const row = el('div', {className:'folder'}, input, remove);
+        remove.addEventListener('click', () => {
+          if (byId('folders').children.length > 1) row.remove(); else input.value = '';
+        });
+        byId('folders').append(row);
+        return input;
+      }
+
+      const BRANCH_DEFAULT = 'default', BRANCH_ACTIVE = 'active', BRANCH_NAMED = 'named';
+
+      function branchField(config) {
+        let current = BRANCH_DEFAULT;
+        if (config.DefaultBranch === false) current = config.Branch ? BRANCH_NAMED : BRANCH_ACTIVE;
+        const select = el('select', null,
+          ...[[BRANCH_DEFAULT, 'Default branch'], [BRANCH_ACTIVE, 'Most recently active branch'], [BRANCH_NAMED, 'A branch you name']]
+            .map(([key, label]) => el('option', {value:key, selected:key === current}, label)));
+        const name = el('input', {type:'text', id:'f-Branch', value:config.Branch || '', placeholder:'develop', spellcheck:false, 'aria-label':'Branch name'});
+        const sync = () => { name.hidden = select.value !== BRANCH_NAMED; name.required = !name.hidden; };
+        select.addEventListener('change', () => { sync(); if (!name.hidden) name.focus(); });
+        sync();
+        const node = field({id:'BranchChoice', label:'Branch'}, select);
+        node.append(name);
+        return node;
+      }
+
+      function groupRow(group, leftOut) {
+        const option = (out, label) => el('label', null, el('input', {type:'radio', name:group.id, value:out ? 'out' : 'count', checked:out === leftOut}), el('span', null, label));
+        return el('div', {className:'group-row'},
+          el('span', null, el('b', null, group.name), el('small', null, group.about)),
+          el('span', {className:'choice', role:'radiogroup', 'aria-label':group.name}, option(true, 'Leave out'), option(false, 'Count')));
+      }
+
+      function buildForm(key, config) {
+        const platform = platforms[key];
+        const isFolders = key === 'File';
+        byId('setupPlatform').textContent = platform.name;
+        byId('connectionTitle').textContent = isFolders ? 'Your code' : 'Connection';
+        byId('connection').replaceChildren(...platform.fields.map(definition => connectionField(definition, config)));
+        byId('personalRow').hidden = !isGitHub(key);
+        byId('personal').checked = config.Org === false;
+
+        byId('foldersRow').hidden = !isFolders;
+        byId('folders').replaceChildren();
+        if (isFolders) {
+          const paths = saved(config.Directory).split('\n').filter(Boolean);
+          (paths.length ? paths : ['']).forEach(path => addFolder(path));
+          byId('scanSubDirs').checked = config.ScanSubDirs !== false;
+        }
+
+        byId('scopeSection').hidden = isFolders;
+        byId('scope').replaceChildren(...[
+          platform.project ? field({id:'Project', label:'Project key', value:config.Project || '', placeholder:'All projects'}) : null,
+          platform.names ? field({id:'Repos', label:'Repositories', value:config.Repos || '', placeholder:'All repositories', hint:platform.names + ' separated by commas'}) : null,
+          branchField(config),
+        ].filter(Boolean));
+
+        const known = new Set(groups.flatMap(group => [...group.folders, ...group.files]));
+        const others = names => (Array.isArray(names) ? names : []).filter(name => name && !known.has(name)).join(', ');
+        byId('groups').replaceChildren(...groups.map(group => groupRow(group, config[group.id] !== false)));
+        byId('others').replaceChildren(
+          field({id:'FolderKeywords', label:'Other folders', value:others(config.FolderKeywords), placeholder:'legacy, archive', about:example(examples.folders)}),
+          field({id:'FileNamePatterns', label:'Other file names', value:others(config.FileNamePatterns), placeholder:'*.mock.*', about:example(examples.files)}),
+          field({id:'ExtExclusion', label:'Extensions', value:others(config.ExtExclusion), placeholder:'.css, .js', about:example(examples.extensions)}));
+
+        byId('speedSection').hidden = isFolders;
+        byId('speed').replaceChildren(
+          field({id:'Workers', label:'Repositories at once', type:'number', min:1, max:50, value:config.Multithreading === false ? 1 : (config.Workers || 10)}),
+          field({id:'CloneTimeout', label:'Clone time limit, minutes', type:'number', min:0, max:180, value:config.CloneTimeout ?? 15,
+                 info:[['Slow repositories', 'One that takes longer to clone is skipped and listed in the results. 0 means no limit.']]}),
+          field({id:'WorkDir', label:'Folder for clones', value:config.WorkDir || '', placeholder:'System temp folder',
+                 info:[['Disk space', 'GoLC clones each repository here, counts it, then deletes it. Choose a bigger disk if you see “no space left on device”.']]}));
+
+        byId('optional').open = hasOptionalSettings(config);
+
+        if (key === 'GithubEnterprise') {
+          byId('f-Url').parentElement.append(el('small', {id:'variant', 'aria-live':'polite'}));
+          byId('f-Url').addEventListener('input', showVariant);
+          showVariant();
+        }
+      }
+
+      // Settings kept from the last scan would change the count unseen in a closed section.
+      function hasOptionalSettings(config) {
+        const filled = ['Project', 'Repos', 'FolderKeywords', 'FileNamePatterns', 'ExtExclusion', 'WorkDir'].some(id => value(id));
+        return filled || value('BranchChoice') !== BRANCH_DEFAULT || value('Workers') !== '10' || value('CloneTimeout') !== '15'
+          || groups.some(group => config[group.id] === false);
+      }
+
+      const protocolOf = url => /^http:\/\//i.test(url) ? 'http' : 'https';
+      const hostOf = url => url.replace(/^https?:\/\//i, '').split('/')[0];
+
+      // Says which GitHub variant the URL resolves to. This mirrors go-github's
+      // WithEnterpriseURLs exactly (see initializeGithubClient): it only skips appending
+      // "/api/v3/" when the host starts with "api." or contains ".api." - GHE.com data
+      // residency tenants are reachable at such a bare "https://api.<subdomain>.ghe.com" host.
+      // A ".ghe.com" host missing that prefix still gets "/api/v3/", which 404s against a real
+      // tenant, so that case is flagged instead of being reported as working.
+      function showVariant() {
+        const host = hostOf(value('Url'));
+        const variant = byId('variant');
+        const isGHECom = /\.ghe\.com$/i.test(host);
+        const missingPrefix = isGHECom && !/(^|\.)api\./i.test(host);
+        variant.classList.toggle('error', missingPrefix);
+        if (!host) variant.textContent = '';
+        else if (missingPrefix) variant.textContent = 'GHE.com addresses need the api. prefix. Try https://api.' + host + '/';
+        else variant.textContent = 'Detected: ' + (isGHECom ? 'GitHub Enterprise Cloud (data residency)' : 'GitHub Enterprise Server');
+      }
+
+      function readForm(key) {
+        const config = {};
+        platforms[key].fields.forEach(({id}) => { config[id] = value(id); });
+        if (key === 'File') {
+          config.Directory = Array.from(byId('folders').querySelectorAll('input'), input => input.value.trim()).filter(Boolean).join('\n');
+          config.ScanSubDirs = byId('scanSubDirs').checked;
+        }
+        // On Bitbucket Cloud the workspace is the organization.
+        if (key === 'BitBucket') config.Organization = config.Workspace;
+        if (key === 'GithubEnterprise') config.Baseapi = hostOf(config.Url);
+        if (key === 'GithubEnterprise' || key === 'AzureServer' || (key === 'Gitlab' && config.Url)) config.Protocol = protocolOf(config.Url);
+
+        const branch = value('BranchChoice');
+        config.DefaultBranch = branch === BRANCH_DEFAULT;
+        config.Branch = branch === BRANCH_NAMED ? value('Branch') : '';
+        config.Repos = value('Repos');
+        config.Project = value('Project');
+        config.Org = !byId('personal').checked;
+
+        const workers = Number.parseInt(value('Workers'), 10) || 10;
+        config.Multithreading = workers > 1;
+        config.Workers = workers;
+        config.NumberWorkerRepos = workers;
+        // An empty field means the default. Reading it as 0 would turn off the very
+        // protection against hanging that this setting exists for.
+        const limit = Number.parseInt(value('CloneTimeout'), 10);
+        config.CloneTimeout = Number.isNaN(limit) ? 15 : limit;
+        config.WorkDir = value('WorkDir');
+
+        groups.forEach(group => { config[group.id] = document.querySelector('input[name=' + group.id + ']:checked').value === 'out'; });
+        const leftOut = groups.filter(group => config[group.id]);
+        config.FolderKeywords = [...new Set([...leftOut.flatMap(group => group.folders), ...list(value('FolderKeywords'))])];
+        config.FileNamePatterns = [...new Set([...leftOut.flatMap(group => group.files), ...list(value('FileNamePatterns'))])];
+        config.ExtExclusion = list(value('ExtExclusion'));
+        config.FileExclusion = '';
+        config.ExcludePaths = [];
+        config.ResultByFile = true;
+        config.ResultAll = true;
+        return config;
+      }
+
+      function firstMissing() {
+        let missing = null;
+        byId('screen-setup').querySelectorAll('input[required]').forEach(input => {
+          const empty = !input.value.trim();
+          input.setAttribute('aria-invalid', empty);
+          input.parentElement.querySelector('.error')?.remove();
+          if (!empty) return;
+          input.after(el('small', {className:'error'}, 'Enter a name to continue'));
+          missing ??= input;
+        });
+        return missing;
+      }
+
+      /* ── Screens ── */
+
+      const screens = ['start', 'setup', 'run', 'done', 'failed'];
+      let screen = 'start';
+      let currentPlatform = '';
+      let currentConfig = {};
+
+      function show(name) {
+        const isScan = name === 'run' || name === 'done' || name === 'failed';
+        screens.forEach(other => { byId('screen-' + other).hidden = other !== name; });
+        byId('platforms').hidden = isScan;
+        byId('settings').hidden = !isScan;
+        byId('logCard').hidden = !isScan;
+        byId('debugLog').hidden = name === 'run';
+        byId('skipped').hidden = true;
+        byId('stopScan').hidden = name !== 'run';
+        byId('newScan').hidden = name !== 'done' && name !== 'failed';
+        if (name !== screen) {
+          globalThis.scrollTo(0, 0);
+          byId('screen-' + name).querySelector('h1').focus();
+        }
+        screen = name;
+      }
+
+      function showMessage(text) {
+        byId('status').className = 'problem';
+        byId('status').textContent = text;
+      }
+
+      function markPlatform(key) {
+        document.querySelectorAll('.platform').forEach(button => { button.setAttribute('aria-pressed', button.dataset.platform === key); });
+      }
+
+      async function loadConfig(key) {
+        try {
+          const res = await fetch('/api/config?platform=' + key);
+          return res.ok ? await res.json() : {};
+        } catch {
+          return {};
+        }
+      }
+
+      async function choosePlatform(key) {
+        currentPlatform = key;
+        markPlatform(key);
+        const config = await loadConfig(key);
+        if (currentPlatform !== key) return; // another one was chosen meanwhile
+        buildForm(key, config);
+        show('setup');
+        globalThis.scrollTo(0, 0);
+      }
+
+      function showSettings(key, config) {
+        const platform = platforms[key];
+        const isFolders = key === 'File';
+        const names = groups.filter(group => config[group.id]).map(group => group.short);
+        const known = new Set(groups.flatMap(group => [...group.folders, ...group.files]));
+        const others = [...config.FolderKeywords || [], ...config.FileNamePatterns || [], ...config.ExtExclusion || []].filter(name => !known.has(name));
+        const leftOut = [...names, ...others].join(', ');
+        const organization = platform.fields.find(({id}) => id === 'Organization' || id === 'Workspace');
+        const branch = config.DefaultBranch ? 'Default branch' : (config.Branch || 'Most recently active branch');
+        const rows = [
+          ['Platform', platform.name],
+          [organization.label, config.Organization || 'All'],
+          isFolders ? ['Folders', (config.Directory || '').replaceAll('\n', ', ')] : null,
+          platform.project ? ['Project key', config.Project || 'All'] : null,
+          platform.names ? ['Repositories', config.Repos || 'All'] : null,
+          isFolders ? null : ['Branch', branch],
+          ['Left out', leftOut ? leftOut[0].toUpperCase() + leftOut.slice(1) : 'Nothing'],
+        ];
+        byId('settingsList').replaceChildren(...rows.filter(Boolean).flatMap(([term, text]) => [el('dt', null, term), el('dd', null, text)]));
+        const place = isFolders ? '' : ' on ' + platform.name;
+        const name = config.Organization ? config.Organization + place : platform.name;
+        document.querySelectorAll('.scan-name').forEach(node => { node.textContent = name; });
+      }
+
+      /* ── Scan ── */
+
+      const STEPS = ['Cloning', 'Counting', 'Reporting'];
+      const units = () => currentPlatform === 'File' ? {one:'folder', many:'folders', title:'Folder'} : {one:'repository', many:'repositories', title:'Repository'};
+
+      function duration(ms, short) {
+        const seconds = Math.max(0, Math.floor(ms / 1000));
+        const minutes = Math.floor(seconds / 60);
+        if (minutes === 0) return seconds + ' s';
+        if (minutes >= 60) return Math.floor(minutes / 60) + ' h ' + (minutes % 60) + ' min';
+        return minutes + ' min' + (short ? '' : ' ' + (seconds % 60) + ' s');
+      }
+
+      async function startScan(key, config) {
+        byId('status').textContent = '';
+        try {
+          const res = await fetch('/api/run', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({platform:key, config})});
+          if (!res.ok) throw new Error((await res.text()).trim() || res.statusText);
+        } catch (err) {
+          showMessage('Could not start the scan: ' + err.message);
+          return;
+        }
+        currentConfig = config;
+        followScan();
+      }
+
+      let log = null;
+
+      // The log is a stream of its own. The figures come from /api/status, so a line lost on
+      // the way never leaves the page showing something that is over.
+      function openLog() {
+        log?.close();
+        log = new EventSource('/api/events');
+        log.onopen = () => byId('log').replaceChildren(); // it is sent again from the start
+        log.onmessage = event => {
+          const {type, message} = JSON.parse(event.data);
+          if (!message?.trim()) return;
+          const box = byId('log');
+          const atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 30;
+          box.append(el('div', {className:/\] (ERROR|FATAL) /.test(message) ? 'error' : type}, message));
+          while (box.children.length > 200) box.firstChild.remove();
+          if (atEnd) box.scrollTop = box.scrollHeight;
+        };
+      }
+
+      function followScan() {
+        showSettings(currentPlatform, currentConfig);
+        byId('active').replaceChildren();
+        byId('stopScan').disabled = false;
+        byId('logCard').open = false;
+        openLog();
+        poll();
+      }
+
+      async function poll() {
+        let status;
+        try {
+          status = await (await fetch('/api/status')).json();
+          byId('status').textContent = '';
+        } catch {
+          showMessage('Lost contact with GoLC. Is it still running?');
+          setTimeout(poll, 3000);
+          return;
+        }
+        if (status.running) {
+          showProgress(status);
+          setTimeout(poll, 1000);
+          return;
+        }
+        setTimeout(() => log?.close(), 1500); // leaves time for its last lines
+        await showOutcome(status);
+      }
+
+      function showProgress(status) {
+        const unit = units();
+        const finding = status.phase === 'identifying';
+        const counted = status.current - status.skipped;
+        const title = byId('runTitle');
+        title.classList.toggle('big', !finding);
+        if (finding) title.textContent = 'Finding ' + unit.many;
+        else title.replaceChildren(String(counted), el('em', null, ' of ' + status.total));
+        const skipped = status.skipped ? ', ' + status.skipped + ' could not be analyzed' : '';
+        const counting = (status.total === 1 ? unit.one : unit.many) + ' counted' + skipped;
+        byId('runLabel').textContent = finding ? status.label : counting;
+        byId('runTime').textContent = duration(status.elapsedMs, true);
+
+        // Until something is finished there is no share to show, so the bar just moves.
+        const moving = finding || status.current === 0 || status.phase !== 'analyzing';
+        byId('bar').classList.toggle('moving', moving);
+        byId('bar').firstElementChild.style.width = status.total ? (100 * status.current / status.total) + '%' : '0';
+
+        showPhases(status, unit);
+        show('run');
+        showActive(status, unit);
+      }
+
+      function stepClass(step, current) {
+        if (step < current) return 'past';
+        return step === current ? 'now' : '';
+      }
+
+      function showPhases(status, unit) {
+        // The report starts once the last one is counted, a few seconds before the scanner says so.
+        const allCounted = status.total > 0 && status.current >= status.total;
+        let now = 2;
+        if (status.phase === 'identifying') now = 0;
+        else if (status.phase === 'analyzing' && !allCounted) now = 1;
+        const steps = [['Find ' + unit.many, now > 0 ? status.total + ' found' : ''], ['Scan ' + unit.many, ''], ['Write the report', '']];
+        byId('phases').replaceChildren(...steps.map(([name, detail], i) =>
+          el('li', {className:stepClass(i, now)},
+            el('i', {'aria-hidden':'true'}, i < now ? '✓' : String(i + 1)),
+            el('span', null, el('b', null, name), ' ' + (i === now ? 'in progress' : detail)))));
+      }
+
+      // Rows are kept from one update to the next, so that their animation does not restart.
+      function showActive(status, unit) {
+        const body = byId('active');
+        const rows = new Map(Array.from(body.children, row => [row.dataset.name, row]));
+        const prefix = (currentConfig.Organization || '') + '/';
+        const shortName = name => name.startsWith(prefix) ? name.slice(prefix.length) : name;
+        const steps = currentPlatform === 'File' ? STEPS.slice(1) : STEPS;
+        const limit = currentConfig.CloneTimeout;
+
+        status.active.forEach((repo, i) => {
+          let row = rows.get(repo.name);
+          rows.delete(repo.name);
+          if (!row) {
+            row = el('tr', null, el('td', null, el('b', null, shortName(repo.name)), el('small', {hidden:true})),
+              el('td', {className:'step'}, el('span'), ...steps.map(() => el('i', {'aria-hidden':'true'}))), el('td', {className:'num'}));
+            row.dataset.name = repo.name;
+          }
+          const [name, step, time] = row.children;
+          const slowClone = repo.step === 'Cloning' && limit > 0 && repo.elapsedMs > 60000;
+          name.lastChild.hidden = !slowClone;
+          name.lastChild.textContent = slowClone ? 'Skipped if it is not cloned within ' + limit + ' min' : '';
+          step.firstChild.textContent = repo.step;
+          const reached = steps.indexOf(repo.step);
+          Array.from(step.querySelectorAll('i')).forEach((part, n) => { part.className = stepClass(n, reached); });
+          time.textContent = duration(repo.elapsedMs);
+          if (body.children[i] !== row) body.insertBefore(row, body.children[i] || null);
+        });
+        rows.forEach(row => row.remove());
+
+        const more = status.activeTotal - status.active.length;
+        const waiting = status.total - status.current - status.activeTotal;
+        byId('waiting').textContent = [more > 0 ? 'and ' + more + ' more' : '', waiting > 0 ? waiting + ' waiting' : ''].filter(Boolean).join(', ');
+        byId('progress').querySelector('th').textContent = unit.title;
+        byId('progress').hidden = status.active.length === 0;
+        byId('recent').textContent = status.recent?.length ? 'Last counted: ' + status.recent.map(shortName).join(', ') : '';
+      }
+
+      async function showOutcome(status) {
+        let summary = {};
+        try {
+          summary = await (await fetch('/api/summary')).json();
+        } catch {
+          // The outcome is still shown, without the figures.
+        }
+        if (status.phase === 'complete') showDone(status, summary);
+        else showFailed(status);
+        showSkipped(summary.skipped || []);
+      }
+
+      function showDone(status, summary) {
+        const unit = units();
+        byId('doneLines').textContent = summary.linesOfCode || '–';
+        byId('doneUnit').textContent = unit.many[0].toUpperCase() + unit.many.slice(1) + ' counted';
+        byId('doneCount').textContent = summary.repositories ?? '–';
+        byId('doneFound').textContent = status.total > summary.repositories ? 'of ' + status.total + ' found' : '';
+        byId('doneTime').textContent = duration(Math.max(1000, status.elapsedMs), true);
+        show('done');
+      }
+
+      function showFailed(status) {
+        byId('failedTitle').textContent = status.stopped ? 'You stopped the scan' : 'The scan failed';
+        byId('failedReason').textContent = status.stopped ? 'It was stopped before it finished, so there are no results.'
+          : status.error || 'No lines of code were counted, or GoLC stopped before it finished. The log below says why.';
+        byId('failedCard').classList.toggle('problem', !status.stopped);
+        show('failed');
+        byId('logCard').open = !status.stopped && !status.error;
+      }
+
+      function showSkipped(repos) {
+        byId('skipped').hidden = repos.length === 0;
+        byId('skippedTitle').textContent = 'Could not be analyzed: ' + repos.length + (repos.length === 1 ? ' repository' : ' repositories');
+        byId('skippedList').replaceChildren(...repos.map(repo => el('tr', null,
+          el('td', null, repo.RepoSlug), el('td', {className:'muted'}, repo.Branch), el('td', null, el('code', null, repo.Reason)))));
+      }
+
+      // The dashboard runs beside this page, so open it on the host this page came
+      // from: "localhost" would point at the user's own machine when GoLC runs
+      // elsewhere, such as in Docker on a remote host.
+      async function viewResults() {
+        const button = byId('viewResults');
+        button.disabled = true;
+        let port = button.dataset.port;
+        try {
+          const res = await fetch('/api/open-results', {method:'POST'});
+          port = (await res.json()).port || port;
+        } catch {
+          // The usual port is the best guess left.
+        }
+        button.disabled = false;
+        globalThis.open(location.protocol + '//' + location.hostname + ':' + port, '_blank');
+      }
+
+      /* ── Start ── */
+
+      Object.entries(platforms).forEach(([key, {name, where, icon:kind}]) => {
+        const button = el('button', {type:'button', className:'platform', 'aria-pressed':'false'}, icon(kind), el('span', null, el('b', null, name), el('small', null, where)));
+        button.dataset.platform = key;
+        button.addEventListener('click', () => choosePlatform(key));
+        byId('platformList').append(key === 'File' ? el('div', {className:'group'}, button) : button);
+      });
+
+      byId('screen-setup').addEventListener('submit', event => {
+        event.preventDefault();
+        const missing = firstMissing();
+        if (missing?.closest('details')) byId('optional').open = true;
+        if (missing) missing.focus(); else startScan(currentPlatform, readForm(currentPlatform));
+      });
+      byId('addFolder').addEventListener('click', () => addFolder().focus());
+      byId('stopScan').addEventListener('click', async event => {
+        event.target.disabled = true;
+        await fetch('/api/stop', {method:'POST'}).catch(() => {});
+      });
+      byId('newScan').addEventListener('click', () => { currentPlatform = ''; markPlatform(''); show('start'); });
+      byId('tryAgain').addEventListener('click', () => startScan(currentPlatform, currentConfig));
+      byId('changeSettings').addEventListener('click', () => choosePlatform(currentPlatform));
+      byId('viewResults').addEventListener('click', viewResults);
+      document.addEventListener('keydown', event => {
+        if (event.key === 'Escape' && document.activeElement?.closest('.tip')) document.activeElement.blur();
+      });
+
+      // Reloading the page during a scan, or after it, comes back to that scan.
+      async function restoreScan() {
+        const status = await fetch('/api/status').then(res => res.json()).catch(() => null);
+        if (!status?.platform) return;
+        currentPlatform = status.platform;
+        currentConfig = await loadConfig(currentPlatform);
+        followScan();
+      }
+      document.addEventListener('DOMContentLoaded', restoreScan);
+    </script>
+  </body>
+</html>

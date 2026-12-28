@@ -52,7 +52,7 @@ jobs:
           go test -coverprofile=coverage-pkg.out ./pkg/...
 
           echo "Testing golc application..."
-          go test -tags=engine -coverprofile=coverage-golc.out .
+          go test -tags=engine,launcher -coverprofile=coverage-golc.out .
 
           echo "Testing resultsall application..."
           go test -tags=resultsall -coverprofile=coverage-resultsall.out .

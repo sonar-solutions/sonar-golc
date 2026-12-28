@@ -25,7 +25,7 @@ It connects to your DevOps platform, counts one branch per repository, and prese
 - [Configuration](#configuration)
   - [Required token permissions](#required-token-permissions)
     - [Azure DevOps Server](#azure-devops-server)
-  - [Advanced options](#advanced-options)
+  - [Optional settings](#optional-settings)
   - [Which branch is counted](#which-branch-is-counted)
 - [Reports](#reports)
   - [Refining the results](#refining-the-results)
@@ -56,10 +56,10 @@ Run `golc-launcher` / `golc-launcher.exe`. The browser opens automatically to th
 
 If it doesn't open, copy the URL printed in the terminal. Then:
 
-1. **Choose your platform**: click the platform card.
-2. **Enter credentials**: token, organization, and any other required fields. Previous settings are pre-filled automatically.
-3. **Run Analysis**: click "Run Analysis" and watch the live progress bar.
-4. **View Results**: click "View Results" when complete. The results dashboard opens automatically.
+1. **Choose your platform** on the left.
+2. **Fill in the connection**: token, organization, and any other field shown. The ⓘ next to **Access token** says what the token needs.
+3. **Start scan**: the page lists each repository in progress, the step it is on (cloning, counting or reporting) and for how long.
+4. **View results**: opens the results dashboard when the scan is done.
 
 > **Ports are managed automatically.** If the default port is in use, GoLC picks the next free one. The actual URL is always printed on startup.
 
@@ -73,7 +73,7 @@ docker run --rm -p 8091:8091 -p 8090:8090 ghcr.io/sonar-solutions/sonar-golc:lat
 
 Open `http://localhost:8091` and continue from step 1 above. Replace `latest` with a release tag (for example `V2.3`) to pin a version.
 
-If a port is already in use on your machine, change the number before the colon. The container can't see which host port you picked for the results dashboard, so tell it with `GOLC_RESULTS_PUBLIC_PORT`, or "View Results" will open the wrong port:
+If a port is already in use on your machine, change the number before the colon. The container can't see which host port you picked for the results dashboard, so tell it with `GOLC_RESULTS_PUBLIC_PORT`, or "View results" will open the wrong port:
 
 ```
 docker run --rm -p 9091:8091 -p 9090:8090 -e GOLC_RESULTS_PUBLIC_PORT=9090 ghcr.io/sonar-solutions/sonar-golc:latest
@@ -178,75 +178,61 @@ default behaviour and is unaffected.
 
 ---
 
-### Advanced options
+### Optional settings
 
-Click **Show advanced options** on the configuration screen. Everything below is optional;
-the defaults are appropriate for most scans.
+Open **Optional settings** under the connection fields. The defaults are appropriate for
+most scans, and only the fields that apply to your platform are shown.
 
-Fields that do not apply to the platform you picked are hidden automatically.
+#### Repositories and branch
 
-#### Branch
+| Setting | Shown for | What it does |
+|---------|-----------|--------------|
+| **Project key** | Bitbucket Cloud, Bitbucket Data Center, Azure DevOps, Azure DevOps Server | Limits the scan to one project. |
+| **Repositories** | all except GitLab and local folders | Limits the scan to a comma-separated list. GitHub, Azure DevOps: repository names. Bitbucket: repository slugs. For GitLab, use the **Groups** connection field instead. |
+| **Branch** | all except local folders | Which branch is counted. See [Which branch is counted](#which-branch-is-counted). |
 
-**Analyze default branch only** (on by default) and **Specific branch name** choose which
-branch is counted. See [Which branch is counted](#which-branch-is-counted).
+#### What to leave out
 
-#### Performance
+Four groups are left out by default. Choose **Count** to include one:
 
-| Option | Default | What it does |
-|--------|---------|--------------|
-| **Enable multithreading** | On | Analyses several repositories at once. |
-| **Number of workers** | 10 | How many repositories are analysed simultaneously. Lower it if your server rate-limits you. |
-| **Clone timeout (min)** | 15 | Per-repository deadline. A repository that takes longer is skipped and listed in the report rather than stalling the whole scan. `0` disables the deadline. |
-| **Working directory for clones** | empty | Where repositories are cloned before counting, then deleted. Leave blank to use the system temp directory. Set it to a disk with free space if large scans fail with `no space left on device`. |
+| Group | Folders | Files |
+|-------|---------|-------|
+| **Tests and docs** | `test`, `tests`, `spec`, `specs`, `e2e`, `testdata`, `fixtures`, `mock`, `mocks`, `integration`, `doc`, `docs` | `*_test.*`, `test_*.*`, `*.test.*`, `*.spec.*`, `*_spec.*`, `*Test.*`, `*Tests.*` |
+| **Third-party code** | `vendor`, `node_modules`, `bower_components`, `third_party`, `external` | |
+| **Build output** | `dist`, `build`, `out`, `target`, `bin`, `coverage` | |
+| **Generated files** | | `*.min.*`, `*.Designer.*`, `*.g.cs`, `*.generated.*`, `*.pb.go`, `*_pb2.py`, `*.pb.cc`, `*.pb.h` |
 
-#### Scope
-
-| Option | Shown for | What it does |
-|--------|-----------|--------------|
-| **Analyze as organization** | GitHub, GitHub Enterprise | On for an organization account, off for a personal account. |
-| **Specific project key** | Bitbucket Cloud, Bitbucket Data Center, Azure DevOps, Azure DevOps Server | Limits the scan to one project. |
-| **Specific repositories** | all except GitLab and File mode | Limits the scan to a comma-separated list. GitHub, Azure DevOps: repository names. Bitbucket: repository slugs. For GitLab, use the **Group URL slug(s)** field on the main form instead. |
-
-#### Exclusions
-
-Three presets add sets of folder names in one click:
-
-| Preset | Folders excluded |
-|--------|------------------|
-| **Test directories** | `test`, `tests`, `spec`, `specs`, `e2e`, `testdata`, `fixtures`, `mock`, `mocks`, `integration`, `doc`, `docs` |
-| **Vendor & modules** | `vendor`, `node_modules`, `bower_components`, `third_party`, `external` |
-| **Build output** | `dist`, `build`, `out`, `target`, `bin`, `coverage` |
-
-> **Test directories** matches SonarQube, which treats a file as test code, and so leaves
+> **Tests and docs** matches SonarQube, which treats a file as test code, and so leaves
 > it out of `ncloc`, when any folder on its path is named `doc`, `docs`, `test`, `tests`,
 > `mock` or `mocks`.
 >
-> **Turn a preset off if your repository uses one of these names for code you ship.** A
+> **Choose Count if your repository uses one of these names for code you ship.** A
 > folder called `integration/` or `mocks/` holding production code will be skipped, and
 > `integration` also matches a folder named `Integration.Something`.
-
-Files are excluded by name too, whether or not you touch the presets:
-
-| Default file name patterns | Excludes |
-|----------------------------|----------|
-| `*_test.*`, `test_*.*`, `*.test.*`, `*.spec.*`, `*_spec.*`, `*Test.*`, `*Tests.*` | test files, across every language that shares the convention |
-| `*.min.*` | minified bundles |
-| `*.Designer.*`, `*.g.cs`, `*.generated.*`, `*.pb.go`, `*_pb2.py`, `*.pb.cc`, `*.pb.h` | generated code |
-
+>
 > Generated code is recognised by name, so a generated file named like ordinary source is
-> still counted. Add your own pattern under **Exclude file name patterns** if you have one.
+> still counted. Add your own pattern under **Other file names** if you have one. Minified
+> JavaScript and CSS are never counted.
 
 And three fields for anything else:
 
 | Field | What it does |
 |-------|--------------|
-| **Exclude folder keywords** | Skips folders whose name contains the keyword as a whole word, at any depth. Words are split on `-`, `_` and `.`, so `test` matches `integration-test/` and `test_helpers/` but not `protest/` or `latest/`. |
-| **Exclude file name patterns** | Skips files whose name matches a glob, e.g. `*_test.go, *.min.js, *.spec.ts`. Matched against the file name only, not the full path. |
-| **Exclude extensions** | Skips every file with these extensions regardless of language, e.g. `.css, .html`. |
+| **Other folders** | Skips folders whose name contains the keyword as a whole word, at any depth. Words are split on `-`, `_` and `.`, so `test` matches `integration-test/` and `test_helpers/` but not `protest/` or `latest/`. |
+| **Other file names** | Skips files whose name matches a glob, e.g. `*_test.go, *.min.js, *.spec.ts`. Matched against the file name only, not the full path. |
+| **Extensions** | Skips every file with these extensions regardless of language, e.g. `.css, .html`. |
 
 > Exclusions apply while counting, so excluded files never reach the totals. To drop a
 > repository *after* a scan instead, use the checkboxes on the results dashboard (see
 > [Refining the results](#refining-the-results)).
+
+#### Speed and disk space
+
+| Setting | Default | What it does |
+|---------|---------|--------------|
+| **Repositories at once** | 10 | How many repositories are analysed at the same time. Lower it if your server rate-limits you. |
+| **Clone time limit, minutes** | 15 | A repository that takes longer to clone is skipped and listed in the results rather than stalling the whole scan. `0` means no limit. |
+| **Folder for clones** | system temp folder | Where repositories are cloned before counting, then deleted. Set it to a disk with free space if large scans fail with `no space left on device`. |
 
 ---
 
@@ -255,28 +241,28 @@ And three fields for anything else:
 **GoLC counts exactly one branch per repository.** It never counts several, and never adds
 them together. This keeps the total comparable to what SonarQube would report.
 
-Which one depends on the **Analyze default branch only** switch in the UI:
+Which one depends on **Branch** under [Optional settings](#optional-settings):
 
 | Setting | Branch counted | Use it when |
 |---------|----------------|-------------|
-| **On** (default) | the repository's **default** branch | Almost always. Fastest, and matches what SonarQube analyses. |
-| **Off** | the **most recently active** branch | Your main line of work is not the default branch. |
-| **Off** + *Specific branch name* | that **exact branch**, in every repository | You size a named branch such as `develop` or `release/2025`. |
+| **Default branch** (default) | the repository's **default** branch | Almost always. Fastest, and matches what SonarQube analyses. |
+| **Most recently active branch** | the **most recently active** branch | Your main line of work is not the default branch. |
+| **A branch you name** | that **exact branch**, in every repository | You size a named branch such as `develop` or `release/2025`. |
 
 "Most recently active" means the branch with the most commits in a recent window: the
 **last month** on every platform except **Bitbucket Data Center**, which looks back
 **five months**.
 
 > **If no branch has commits in that window, GoLC falls back to the default branch.** For
-> repositories that have been quiet, turning the switch off therefore changes nothing.
-> Use *Specific branch name* if you need a particular branch counted regardless of activity.
+> repositories that have been quiet, this setting therefore changes nothing.
+> Use **A branch you name** if you need a particular branch counted regardless of activity.
 
 ---
 
 ## Reports
 
 After each run, GoLC writes all reports to a `Results/` folder next to the binary. Click
-**View Results** in the browser to open the interactive dashboard, or open the folder
+**View results** in the browser to open the interactive dashboard, or open the folder
 directly. The dashboard has two downloads at the top right:
 
 - **Download PDF**: the report, matching what the dashboard shows. If you left something
@@ -316,7 +302,7 @@ languages. Languages left out of the totals are left out of the CSV and JSON ran
 and struck through in the PDF.
 
 > A new analysis run clears the selection. To limit a scan *before* it runs, use
-> **Specific repositories** or **Specific project key** under [Advanced options](#advanced-options).
+> **Repositories** or **Project key** under [Optional settings](#optional-settings).
 
 ---
 
@@ -415,7 +401,7 @@ GoLC writes two logs to a `Logs/` folder next to the binary. Both are recreated 
 | File | Contains |
 |------|----------|
 | `Logs/Logs.log` | The same messages shown in the UI: authentication errors, rate limits, skipped repositories. |
-| `Logs/debug.log` | Everything above plus per-repository detail. Click **Download Debug Log** on the progress screen to save it. |
+| `Logs/debug.log` | Everything above plus per-repository detail. Click **Download debug log** when the scan ends to save it. |
 
 Start with `Logs.log`. Send `debug.log` if you report a problem.
 

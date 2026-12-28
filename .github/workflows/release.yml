@@ -65,7 +65,7 @@ jobs:
         run: |
           cp config_sample.json config.json
           go test ./pkg/...
-          go test -tags=engine .
+          go test -tags=engine,launcher .
           go test -tags=resultsall .
           rm config.json
 
