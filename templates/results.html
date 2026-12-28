@@ -1,0 +1,460 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <title>GoLC results</title>
+    {{template "head"}}
+    <style>
+      .top { display:flex; gap:32px; align-items:stretch; }
+      .top .hero { flex:none; }
+      .steps { flex:1; max-width:420px; margin-left:auto; background:#fff; border:1px solid var(--line); border-radius:8px; padding:12px 16px; font-size:13px; }
+      .steps ul { margin:4px 0 0; padding-left:18px; }
+      .steps li { margin:3px 0; }
+      .sortable { cursor:pointer; user-select:none; }
+      .sortable .arrow { display:inline-block; width:12px; }
+      .repo { color:var(--link); font-weight:500; text-underline-offset:3px; }
+      .chip { display:inline-flex; align-items:center; gap:4px; border:1px solid #d5dce4; border-radius:10px; padding:1px 8px; margin:1px 4px 1px 0; font-size:12px; white-space:nowrap; cursor:pointer; }
+      .chip input[type=checkbox]:not(.sw) { width:12px; height:12px; }
+      .chip small { color:var(--muted); font-size:11px; }
+      .chip.excluded { color:var(--muted); text-decoration:line-through; }
+      .langs { white-space:nowrap; }
+      .share { white-space:nowrap; font-variant-numeric:tabular-nums; }
+      .share .track { display:inline-block; width:110px; vertical-align:middle; margin-right:8px; }
+      tr.left-out td:not(:first-child) { opacity:.55; }
+      .pager { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:8px; padding-top:12px; }
+      .pager ul { display:flex; flex-wrap:wrap; gap:4px; list-style:none; margin:0; padding:0; }
+      .pager li > * { display:block; min-width:32px; text-align:center; }
+      .pager [aria-current] { background:var(--blue); border-color:var(--blue); color:#fff; opacity:1; }
+      dialog { width:520px; max-width:92vw; border:1px solid var(--border); border-radius:8px; padding:0; color:inherit; box-shadow:0 8px 28px rgba(11,39,66,.3); }
+      dialog::backdrop { background:rgba(11,39,66,.35); }
+      dialog > div { padding:16px 18px; }
+      dialog header { display:flex; justify-content:space-between; align-items:center; gap:12px; margin-bottom:10px; }
+      dialog .find { width:100%; margin:0; }
+      dialog .list { height:min(420px,55vh); overflow-y:auto; margin-top:8px; }
+      dialog h3 { margin:12px 0 4px; font-size:13px; }
+      dialog ul { list-style:none; margin:0; padding:0; }
+      dialog li { display:flex; justify-content:space-between; gap:12px; padding:4px 8px 4px 0; border-bottom:1px solid var(--line); font-size:13px; }
+      dialog li span { overflow-wrap:anywhere; }
+      dialog li em { white-space:nowrap; }
+      @media (max-width:900px) {
+        .top { flex-direction:column; gap:12px; }
+        .steps { max-width:none; margin:0; }
+      }
+      /* Keeps the code lines on a phone's screen. A repository's languages are on its page too. */
+      @media (max-width:700px) {
+        #repositories th:nth-child(5), #repositories .langs { display:none; }
+      }
+    </style>
+  </head>
+  <body>
+    {{template "nav"}}
+    <div class="page">
+      <aside aria-labelledby="languagesTitle">
+        <h2 id="languagesTitle">Languages</h2>
+        <p>Switch off to leave out of each repo’s total</p>
+        {{$counted := .CountedLanguages}}
+        {{range $i, $lang := $counted}}{{if lt $i 18}}{{template "language" $lang}}{{end}}{{end}}
+        {{if gt (len $counted) 18}}
+        <details id="moreLanguages">
+          <summary>Show {{plural (add (len $counted) -18) "more language"}}</summary>
+          {{range $i, $lang := $counted}}{{if ge $i 18}}{{template "language" $lang}}{{end}}{{end}}
+        </details>
+        {{end}}
+        {{with .LeftOutLanguages}}
+        <div class="group">
+          <h3>Left out by you</h3>
+          {{range .}}{{template "language" .}}{{end}}
+        </div>
+        {{end}}
+        {{with .DefaultLeftOutLanguages}}
+        <div class="group">
+          <h3>Not counted, same as SonarQube by default</h3>
+          {{range .}}{{template "language" .}}{{end}}
+        </div>
+        {{end}}
+      </aside>
+
+      <main>
+        <div class="top">
+          <div class="hero">
+            <div class="muted">{{if .GlobalReport.Organization}}{{.GlobalReport.Organization}}{{with .PlatformLabel}} on {{.}}{{end}}{{else}}{{or .PlatformLabel "Local folders"}}{{end}}</div>
+            <h1 class="big">{{.GlobalReport.TotalLinesOfCode}}</h1>
+            <div class="muted">lines of code</div>
+          </div>
+          <div class="tile">
+            <div class="muted small">Repositories counted</div>
+            <div class="n">{{comma (len .Repositories)}}</div>
+            {{with .FoundLine}}<div class="muted small">{{.}}</div>{{end}}
+            {{if .NotCounted.Total}}<button type="button" class="link small" id="showNotCounted">See the {{comma .NotCounted.Total}} not counted</button>{{end}}
+            {{if .SkippedRepos}}<div class="small"><a href="#could-not-analyze">See the {{len .SkippedRepos}} that could not be analyzed</a></div>{{end}}
+          </div>
+          <div class="steps">
+            <h3>Optional steps to refine results</h3>
+            <ul>
+              <li><b>Languages:</b> switch one off on the left to leave it out of every repo.</li>
+              <li><b>Repositories:</b> untick one to leave it out.</li>
+              <li><b>Folders:</b> click a repo name, then switch off folders inside it.</li>
+            </ul>
+          </div>
+        </div>
+
+        {{if .SelectionActive}}{{with .LeftOut}}
+        <div class="banner" id="leftOut">
+          <span>
+            {{if .Items}}<b>Left out by you:</b> {{range $i, $item := .Items}}{{if $i}}; {{end}}{{$item}}{{end}}.{{end}}
+            {{if .Added}}<b>Added by you:</b> {{.Added}}.{{end}}
+            {{.Lines}} lines {{if .More}}more{{else}}less{{end}} than the full scan, which was {{.FullScan}}.
+          </span>
+          {{if .ReviewURL}}<a href="{{.ReviewURL}}">Review</a>
+          {{else if .ChangedRepos}}<button type="button" class="link" id="reviewChanged">Review</button>{{end}}
+        </div>
+        {{end}}{{end}}
+
+        <section class="card" id="repositories">
+          <header>
+            <h2>Repositories</h2>
+            <span class="muted small" id="selectionSummary">{{comma (len .Repositories)}} of {{comma .ScannedRepositories}} counted</span>
+            <input type="search" class="find" id="findRepository" placeholder="Find a repository" aria-label="Find a repository">
+            <button type="button" class="btn" id="btnResetSelection"{{if not .SelectionActive}} disabled{{end}}
+                    title="Count every repository, folder and language again, as SonarQube would by default">Reset to full scan</button>
+          </header>
+          <div class="scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th><input type="checkbox" autocomplete="off" id="selectAll" aria-label="Count every repository in the list"></th>
+                  <th>#</th>
+                  <th class="sortable" data-column="repository">Repository <span class="arrow"></span></th>
+                  <th class="sortable" data-column="branch">Branch <span class="arrow"></span></th>
+                  <th class="sortable" data-column="language">Top languages <span class="arrow"></span></th>
+                  <th class="sortable num" data-column="codelines">Code lines <span class="arrow"></span></th>
+                  <th>Share of total</th>
+                </tr>
+              </thead>
+              <tbody id="repositoryTableBody">
+                {{$gitlab := eq .Platform "gitlab"}}{{$total := .TotalCodeLines}}{{$largest := .LargestCodeLines}}
+                {{/* One loop over TableRows, not counted-then-left-out: a repository left out
+                     keeps its place, so it stays where the user was looking. */}}
+                {{range .TableRows}}
+                <tr{{if .Deselected}} class="left-out"{{end}} data-key="{{.Key}}" data-repository="{{if $gitlab}}{{.Org}}/{{end}}{{.Repository}}" data-branch="{{.Branch}}" data-language="{{.PrimaryLanguage}}" data-codelines="{{.CodeLines}}"{{if $.Changed .}} data-changed{{end}}>
+                  <td><input type="checkbox" autocomplete="off" class="repo-select" {{if not .Deselected}}checked {{end}}value="{{.Key}}" aria-label="Count {{.Repository}}"></td>
+                  <td class="row-num muted">{{if .Deselected}}&mdash;{{else}}{{.Number}}{{end}}</td>
+                  <td>
+                    {{if and $gitlab .Org}}<span class="muted small">{{.Org}} / </span>{{end}}<a class="repo" href="/repository/{{.Repository}}/{{.Branch}}">{{.Repository}}</a>
+                    {{if .Deselected}}<span class="badge">left out</span>{{else if .FoldersLeftOut}}<span class="badge">{{plural (len .FoldersLeftOut) "folder"}} left out</span>{{end}}
+                  </td>
+                  <td class="muted">{{.Branch}}</td>
+                  <td class="langs">{{template "languageChips" .}}</td>
+                  <td class="num"><b>{{.CodeLinesF}}</b></td>
+                  <td class="share"><span class="track"><i style="width:{{printf "%.2f" (percent .CodeLines $largest)}}%"></i></span><em>{{share (percent .CodeLines $total)}}</em></td>
+                </tr>
+                {{end}}
+              </tbody>
+            </table>
+          </div>
+          <p class="muted" id="noMatch" hidden>No repository matches.</p>
+          <nav class="pager" id="repoPager" aria-label="Repository pages" hidden>
+            <span id="repoPagerInfo" class="muted small"></span>
+            <ul id="repoPagerList"></ul>
+          </nav>
+        </section>
+
+        {{if .SkippedRepos}}
+        <section class="card" id="could-not-analyze">
+          <header>
+            <h2>Could not be analyzed: {{plural (len .SkippedRepos) "repository"}}</h2>
+            <span class="muted small">Not in the totals above. Check the reason, then scan again or exclude them.</span>
+          </header>
+          <div class="scroll">
+            <table>
+              <thead><tr><th>Repository</th><th>Branch</th><th>Reason</th></tr></thead>
+              <tbody>
+                {{range .SkippedRepos}}
+                <tr><td>{{if .ProjectKey}}<span class="muted small">{{.ProjectKey}} / </span>{{end}}{{.RepoSlug}}</td><td class="muted">{{.Branch}}</td><td><code>{{.Reason}}</code></td></tr>
+                {{end}}
+              </tbody>
+            </table>
+          </div>
+        </section>
+        {{end}}
+      </main>
+    </div>
+
+    {{if .NotCounted.Total}}
+    <dialog id="notCounted" aria-labelledby="notCountedTitle">
+      <div>
+        <header>
+          <h2 id="notCountedTitle">Not counted: {{plural .NotCounted.Total "repository"}}</h2>
+          <button type="button" class="btn" id="closeNotCounted">Close &#10005;</button>
+        </header>
+        <input type="search" class="find" id="findNotCounted" placeholder="Find a repository" aria-label="Find a repository that is not counted">
+        <div class="list">
+          {{with .NotCounted.Empty}}<section><h3>Empty <em>{{comma (len .)}}</em></h3><ul>{{range .}}{{template "notCountedRow" .}}{{end}}</ul></section>{{end}}
+          {{with .NotCounted.Archived}}<section><h3>Archived <em>{{comma (len .)}}</em></h3><ul>{{range .}}{{template "notCountedRow" .}}{{end}}</ul></section>{{end}}
+        </div>
+      </div>
+    </dialog>
+    {{end}}
+
+    {{template "common-js"}}
+    <script>
+      // ─── Languages: one switch for every repository ─────────────────────────
+      const languageToggles = Array.from(document.querySelectorAll('.lang-toggle'));
+      languageToggles.forEach(box => {
+        box.addEventListener('change', () => {
+          const excluded = languageToggles.filter(b => !b.checked).map(b => b.value);
+          const undo = () => { box.checked = !box.checked; };
+          if (excluded.length === languageToggles.length) {
+            undo();
+            showStatus('At least one language has to be counted.', true);
+            return;
+          }
+          applyChange('/api/excluded-languages', {Languages: excluded}, undo, reloadKeepingRows);
+        });
+      });
+
+      // ─── Repositories: counted or left out ──────────────────────────────────
+      const boxes = Array.from(document.querySelectorAll('.repo-select'));
+      const selectAll = document.getElementById('selectAll');
+
+      function submitRepositories(undo) {
+        const keys = boxes.filter(b => !b.checked).map(b => b.value);
+        if (keys.length === boxes.length) {
+          undo();
+          refreshSelectAll();
+          showStatus('At least one repository has to be counted.', true);
+          return;
+        }
+        applyChange('/api/deselected', {Keys: keys}, () => { undo(); refreshSelectAll(); }, reloadKeepingRows);
+      }
+
+      boxes.forEach(box => {
+        box.addEventListener('change', () => submitRepositories(() => { box.checked = !box.checked; }));
+      });
+
+      // The heading's checkbox covers the repositories the search leaves in the list, on
+      // every page of it.
+      selectAll.addEventListener('change', () => {
+        const before = boxes.map(b => b.checked);
+        matchingRows().forEach(row => { row.querySelector('.repo-select').checked = selectAll.checked; });
+        submitRepositories(() => boxes.forEach((b, i) => { b.checked = before[i]; }));
+      });
+
+      function refreshSelectAll() {
+        const listed = matchingRows().map(row => row.querySelector('.repo-select'));
+        const on = listed.filter(b => b.checked).length;
+        selectAll.checked = listed.length > 0 && on === listed.length;
+        selectAll.indeterminate = on > 0 && on < listed.length;
+      }
+
+      document.querySelectorAll('.repo-lang-toggle').forEach(box => {
+        box.addEventListener('change', () => applyChange('/api/repo-languages',
+          {Key: box.dataset.key, Language: box.value, Counted: box.checked},
+          () => { box.checked = !box.checked; }, reloadKeepingRows));
+      });
+
+      document.getElementById('btnResetSelection').addEventListener('click', () =>
+        applyChange('/api/reset-selection', {}, () => {}, () => { forgetTable(); window.location.reload(); }));
+
+      // ─── Table: search, sorting and pages ───────────────────────────────────
+      // Every repository stays in the table and only PAGE_SIZE rows are shown, so sorting,
+      // searching and the heading's checkbox cover all of them.
+      const PAGE_SIZE = 50;
+      const TABLE_STATE_KEY = 'golc.repositoryTable';
+      const tableBody = document.getElementById('repositoryTableBody');
+      const search = document.getElementById('findRepository');
+      let currentPage = 1;
+      let currentSort = {column: 'codelines', direction: 'desc'};
+      let onlyChanged = false;
+
+      function repositoryRows() {
+        return Array.from(tableBody.rows);
+      }
+
+      function matchingRows() {
+        const wanted = search.value.trim().toLowerCase();
+        return repositoryRows().filter(row =>
+          (!onlyChanged || row.hasAttribute('data-changed')) &&
+          (!wanted || row.dataset.repository.toLowerCase().includes(wanted)));
+      }
+
+      // Puts the rows in the given order and numbers the counted ones; the others keep a dash.
+      function placeRows(rows) {
+        let counted = 0;
+        rows.forEach(row => {
+          row.querySelector('.row-num').textContent = row.querySelector('.repo-select').checked ? ++counted : '—';
+        });
+        tableBody.append(...rows);
+      }
+
+      function showSortArrow() {
+        document.querySelectorAll('.sortable').forEach(th => {
+          const active = th.dataset.column === currentSort.column;
+          th.querySelector('.arrow').textContent = active ? (currentSort.direction === 'asc' ? '▴' : '▾') : '';
+          th.setAttribute('aria-sort', active ? (currentSort.direction === 'asc' ? 'ascending' : 'descending') : 'none');
+        });
+      }
+
+      function sortTable(column, direction, page) {
+        currentSort = {column: column, direction: direction};
+        const sign = direction === 'asc' ? 1 : -1;
+        placeRows(repositoryRows().sort((a, b) => sign * (column === 'codelines'
+          ? Number(a.dataset.codelines) - Number(b.dataset.codelines)
+          : a.dataset[column].toLowerCase().localeCompare(b.dataset[column].toLowerCase()))));
+        showSortArrow();
+        showPage(page || 1);
+      }
+
+      document.querySelectorAll('.sortable').forEach(th => {
+        th.addEventListener('click', () => {
+          const column = th.dataset.column;
+          const again = column === currentSort.column;
+          sortTable(column, again ? (currentSort.direction === 'asc' ? 'desc' : 'asc') : (column === 'codelines' ? 'desc' : 'asc'));
+        });
+      });
+
+      search.addEventListener('input', () => showPage(1));
+      const reviewChanged = document.getElementById('reviewChanged');
+      if (reviewChanged) {
+        reviewChanged.addEventListener('click', () => {
+          onlyChanged = !onlyChanged;
+          reviewChanged.textContent = onlyChanged ? 'Show every repository' : 'Review';
+          showPage(1);
+        });
+      }
+
+      // The page, sort and search survive the reload a change causes. The row order is kept
+      // for that one reload only: the server ranks repositories by their recounted lines, so
+      // without it a change would move the row away from where the user was looking. A
+      // refresh or a new scan gets the server's ranking again.
+      function saveTableState(keepOrder) {
+        try {
+          const state = {page: currentPage, column: currentSort.column, direction: currentSort.direction, search: search.value};
+          if (keepOrder) state.order = repositoryRows().map(row => row.dataset.key);
+          sessionStorage.setItem(TABLE_STATE_KEY, JSON.stringify(state));
+        } catch (e) { /* storage unavailable: the page works, it just forgets */ }
+      }
+      function forgetTable() {
+        try { sessionStorage.removeItem(TABLE_STATE_KEY); } catch (e) { /* as above */ }
+      }
+      function reloadKeepingRows() {
+        saveTableState(true);
+        window.location.reload();
+      }
+      function loadTableState() {
+        try { return JSON.parse(sessionStorage.getItem(TABLE_STATE_KEY) || 'null'); } catch (e) { return null; }
+      }
+
+      // Restores a saved order only for exactly the same repositories.
+      function restoreRowOrder(order) {
+        const rows = repositoryRows();
+        if (!Array.isArray(order) || order.length !== rows.length) return false;
+        const position = new Map(order.map((key, i) => [key, i]));
+        if (!rows.every(row => position.has(row.dataset.key))) return false;
+        placeRows(rows.sort((a, b) => position.get(a.dataset.key) - position.get(b.dataset.key)));
+        return true;
+      }
+
+      function showPage(page) {
+        const rows = matchingRows();
+        const pages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
+        currentPage = Math.min(Math.max(1, page), pages);
+        const start = (currentPage - 1) * PAGE_SIZE;
+        const shown = new Set(rows.slice(start, start + PAGE_SIZE));
+        repositoryRows().forEach(row => { row.hidden = !shown.has(row); });
+        document.getElementById('noMatch').hidden = rows.length > 0;
+        renderPager(rows.length, pages, start);
+        refreshSelectAll();
+        saveTableState();
+      }
+
+      // The first page, the last, and two either side of the current one.
+      function pagerNumbers(pages) {
+        const shown = [];
+        for (let p = 1; p <= pages; p++) {
+          if (p === 1 || p === pages || Math.abs(p - currentPage) <= 2) {
+            if (shown.length && p - shown[shown.length - 1] > 1) shown.push(null);
+            shown.push(p);
+          }
+        }
+        return shown;
+      }
+
+      function renderPager(total, pages, start) {
+        document.getElementById('repoPager').hidden = total <= PAGE_SIZE;
+        document.getElementById('repoPagerInfo').textContent = 'Showing ' + (start + 1) + '–' +
+          Math.min(start + PAGE_SIZE, total) + ' of ' + total.toLocaleString('en-US');
+        const item = (label, page, current) => {
+          const li = document.createElement('li');
+          const button = document.createElement(page === null ? 'span' : 'button');
+          button.textContent = label;
+          if (page !== null) {
+            button.type = 'button';
+            button.className = 'btn';
+            button.disabled = current || page < 1 || page > pages;
+            if (current) button.setAttribute('aria-current', 'page');
+            button.addEventListener('click', () => {
+              showPage(page);
+              const table = document.getElementById('repositories');
+              if (table.getBoundingClientRect().top < 0) table.scrollIntoView();
+            });
+          }
+          li.append(button);
+          return li;
+        };
+        document.getElementById('repoPagerList').replaceChildren(
+          item('‹ Prev', currentPage - 1),
+          ...pagerNumbers(pages).map(p => p === null ? item('…', null) : item(String(p), p, p === currentPage)),
+          item('Next ›', currentPage + 1));
+      }
+
+      const saved = loadTableState();
+      if (saved) search.value = saved.search || '';
+      if (saved && saved.column && restoreRowOrder(saved.order)) {
+        currentSort = {column: saved.column, direction: saved.direction};
+        showSortArrow();
+        showPage(saved.page);
+      } else if (saved && saved.column) {
+        sortTable(saved.column, saved.direction, saved.page);
+      } else {
+        showSortArrow();
+        showPage(1);
+      }
+
+      // ─── Repositories that are not counted ──────────────────────────────────
+      const notCounted = document.getElementById('notCounted');
+      if (notCounted) {
+        document.getElementById('showNotCounted').addEventListener('click', () => notCounted.showModal());
+        document.getElementById('closeNotCounted').addEventListener('click', () => notCounted.close());
+        // The dialog's content fills it, so a click on the dialog itself is one outside it.
+        notCounted.addEventListener('click', event => { if (event.target === notCounted) notCounted.close(); });
+        document.getElementById('findNotCounted').addEventListener('input', function() {
+          const wanted = this.value.trim().toLowerCase();
+          notCounted.querySelectorAll('section').forEach(section => {
+            let any = false;
+            section.querySelectorAll('li').forEach(li => {
+              li.hidden = !li.firstElementChild.textContent.toLowerCase().includes(wanted);
+              any = any || !li.hidden;
+            });
+            section.hidden = !any;
+          });
+        });
+      }
+    </script>
+  </body>
+</html>
+
+{{define "language"}}
+        <label class="lang{{if .Excluded}} off{{end}}" title="{{if .OnlyDeselected}}Only in repositories that are left out{{else if .PartlyExcluded}}{{.CountedLinesF}} of {{.CodeLinesF}} lines count: {{plural .ExcludedInRepos "repository"}} left it out{{else}}{{.Language}}: {{comma .CodeLines}} lines{{end}}">
+          <input type="checkbox" autocomplete="off" class="sw lang-toggle" role="switch" value="{{.Language}}" aria-label="Count {{.Language}} in every repository"{{if not .Excluded}} checked{{end}}>
+          <span class="name">{{.Language}}</span>
+          {{if .Excluded}}<span class="val"><b>{{.CodeLinesF}}</b></span>
+          {{else}}<span class="val"><b>{{.CountedLinesF}}</b><em>{{share .Percentage}}</em></span>
+          <span class="track"><i style="width:{{printf "%.2f" .RelativePct}}%"></i></span>{{end}}
+        </label>
+{{end}}
+
+{{/* A repository's two largest languages, each counted or left out for this repository
+     alone. The rest are on its page. */}}
+{{define "languageChips"}}{{range topChips .}}<label class="chip{{if .Excluded}} excluded{{end}}" title="{{if and .Excluded $.Deselected}}Switch on to count {{.Language}} and select {{$.Repository}} again{{else if .Excluded}}Left out of {{$.Repository}}{{else}}Untick to leave {{.Language}} out of {{$.Repository}}{{end}}"><input type="checkbox" autocomplete="off" class="repo-lang-toggle" data-key="{{$.Key}}" value="{{.Language}}" aria-label="Count {{.Language}} in {{$.Repository}}"{{if not .Excluded}} checked{{end}}> {{.Language}} <small>{{.CodeLinesF}}</small></label>{{else}}<span class="muted">&mdash;</span>{{end}}{{with moreLanguages .}}<a class="small" href="/repository/{{$.Repository}}/{{$.Branch}}" title="See every language of {{$.Repository}}">+{{.}}</a>{{end}}{{end}}
+
+{{define "notCountedRow"}}<li><span>{{with .Org}}{{.}} / {{end}}{{.Repository}}</span>{{with .LastPush}}<em>last push {{.}}</em>{{end}}</li>{{end}}

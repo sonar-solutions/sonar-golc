@@ -1,0 +1,208 @@
+{{/* Parts the results page and the repository page share. */}}
+
+{{define "head"}}
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <link rel="icon" type="image/svg+xml" href="/dist/img/favicon.svg">
+    <style>
+      :root { --navy:#0b2742; --cyan:#0dcaf0; --blue:#0073ba; --link:#0068a8; --text:#1d2b3a; --muted:#5b6b7b;
+              --line:#e3e8ee; --border:#c5ced8; --track:#e3e9ef; --off:#9aa8b5; --tint:#e6f1f8; }
+      * { box-sizing:border-box; }
+      [hidden] { display:none !important; }
+      body { margin:0; background:#f8f9fa; color:var(--text); font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; }
+      h1, h2, h3 { margin:0; }
+      h2 { font-size:17px; }
+      h3 { font-size:14px; }
+      a { color:var(--link); }
+      button, input { font:inherit; }
+      em { font-style:normal; color:var(--muted); }
+      code { font:13px ui-monospace,Menlo,Consolas,monospace; overflow-wrap:anywhere; }
+      :focus-visible { outline:2px solid var(--blue); outline-offset:2px; }
+
+      .nav { background:var(--navy); display:flex; flex-wrap:wrap; align-items:center; gap:8px; padding:8px 32px; }
+      .nav > a:first-child { margin-right:auto; }
+      .nav img { height:34px; display:block; }
+      .nav :focus-visible { outline-color:#fff; }
+      .dl { display:inline-flex; align-items:center; gap:7px; font-size:13px; font-weight:500; border-radius:6px; padding:6px 12px;
+            border:1px solid var(--cyan); text-decoration:none; color:#fff; }
+      .dl:hover { background:#1b3c5c; }
+      .dl.main { background:var(--cyan); color:var(--navy); }
+      .dl.main:hover { background:#5fdcf5; }
+      .dl[aria-busy=true] { opacity:.7; pointer-events:none; }
+
+      .page { display:grid; grid-template-columns:330px minmax(0,1fr); min-height:calc(100vh - 50px); }
+      aside { background:#fff; border-right:1px solid var(--line); padding:22px 20px; }
+      aside > p { margin:2px 0 10px; color:var(--muted); font-size:13px; }
+      main { padding:24px 28px 48px; min-width:0; max-width:1240px; }
+      .lang { display:grid; grid-template-columns:32px minmax(0,1fr) 118px; gap:0 10px; align-items:center; height:36px; position:relative; cursor:pointer; }
+      .lang.off { height:30px; }
+      .lang .name { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+      .lang .val { display:grid; grid-template-columns:1fr 50px; text-align:right; font-variant-numeric:tabular-nums; }
+      .lang.off .val { grid-template-columns:1fr; color:var(--muted); }
+      .lang b { font-weight:600; }
+      .lang.off b { font-weight:400; }
+      .lang .track { position:absolute; left:42px; right:0; bottom:1px; height:4px; }
+      .lang .track i { height:4px; }
+      .group { border-top:1px solid var(--line); margin-top:10px; padding-top:10px; }
+      .group > h3 { font-size:13px; font-weight:400; color:var(--muted); }
+      aside details summary { cursor:pointer; color:var(--link); padding:8px 0; }
+      .track { display:block; height:8px; background:var(--track); border-radius:0 4px 4px 0; }
+      .track i { display:block; height:8px; background:var(--blue); border-radius:0 4px 4px 0; }
+
+      .sw { appearance:none; flex:none; width:30px; height:17px; border-radius:9px; background:var(--off); position:relative; margin:0; cursor:pointer; }
+      .sw::after { content:""; position:absolute; width:13px; height:13px; border-radius:50%; background:#fff; top:2px; left:2px; }
+      .sw:checked { background:var(--blue); }
+      .sw:checked::after { left:15px; }
+      .sw:disabled { cursor:default; opacity:.6; }
+      input[type=checkbox]:not(.sw) { accent-color:var(--blue); width:15px; height:15px; margin:0; }
+
+      .big { font-size:54px; line-height:1.05; font-weight:650; letter-spacing:-.02em; }
+      .muted { color:var(--muted); }
+      .small { font-size:13px; }
+      .tile { border-left:1px solid var(--line); padding:4px 0 4px 20px; min-width:0; }
+      .tile .n { font-size:26px; font-weight:600; margin:4px 0 2px; }
+      .card { background:#fff; border:1px solid var(--line); border-radius:8px; padding:18px 20px; margin-top:20px; }
+      .card > header { display:flex; flex-wrap:wrap; align-items:center; gap:6px 12px; margin-bottom:12px; }
+      .find { margin-left:auto; font-size:13px; padding:5px 10px; border:1px solid var(--border); border-radius:6px; width:210px; background:#fff; color:inherit; }
+      .btn { display:inline-block; border:1px solid var(--border); border-radius:6px; background:#fff; color:var(--text); padding:5px 12px;
+             font-size:13px; cursor:pointer; white-space:nowrap; text-decoration:none; }
+      .btn:hover { background:#eef3f7; }
+      .btn:disabled { opacity:.5; cursor:default; }
+      .link { border:0; background:none; padding:0; color:var(--link); cursor:pointer; text-decoration:underline; text-underline-offset:3px; }
+      .banner { display:flex; flex-wrap:wrap; justify-content:space-between; gap:8px 16px; background:var(--tint); border-radius:8px; padding:10px 14px; margin-top:18px; }
+      .badge { display:inline-block; background:var(--track); border-radius:4px; font-size:11px; padding:1px 6px; margin-left:4px; white-space:nowrap; }
+      .scroll { overflow-x:auto; }
+      table { width:100%; border-collapse:collapse; }
+      th { text-align:left; font-size:13px; font-weight:600; color:var(--muted); border-bottom:1px solid var(--border); padding:8px; white-space:nowrap; }
+      td { padding:8px; border-bottom:1px solid var(--line); }
+      .num { text-align:right; font-variant-numeric:tabular-nums; white-space:nowrap; }
+
+      #status { position:fixed; left:50%; bottom:24px; transform:translateX(-50%); z-index:10; background:var(--navy); color:#fff;
+                border-radius:8px; padding:10px 18px; max-width:min(640px,92vw); box-shadow:0 8px 28px rgba(11,39,66,.3); }
+      #status:empty { display:none; }
+      #status.problem { background:#fff; color:var(--text); border:2px solid #b3261e; }
+
+      @media (max-width:900px) {
+        .nav { padding:8px 16px; }
+        .page { grid-template-columns:minmax(0,1fr); }
+        main { order:-1; padding:20px 16px; }
+        aside { border-right:0; border-top:1px solid var(--line); padding:20px 16px; }
+        .tile { border-left:0; border-top:1px solid var(--line); padding:10px 0 0; }
+      }
+    </style>
+{{end}}
+
+{{define "nav"}}
+    <nav class="nav">
+      <a href="/"><img src="/dist/img/golc-logo-reversed.svg" alt="GoLC results"></a>
+      <a class="dl main" id="downloadPdf" href="/reports/global-report-customized.pdf" title="The report for what is counted on this page">{{template "arrow"}}<span>Download PDF</span></a>
+      <a class="dl" id="downloadZip" href="/download" title="Every result file, the PDF reports and the CSV summary">{{template "arrow"}}<span>Download full results (.zip)</span></a>
+    </nav>
+{{end}}
+
+{{define "arrow"}}<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M8 2v8M4.5 7L8 10.5 11.5 7M2.5 13.5h11" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>{{end}}
+
+{{define "common-js"}}
+    <div id="status" role="status" aria-live="polite"></div>
+    <script>
+      function showStatus(message, problem) {
+        const el = document.getElementById('status');
+        el.className = problem ? 'problem' : '';
+        el.textContent = message;
+      }
+
+      function postJSON(url, body) {
+        return fetch(url, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body || {})});
+      }
+
+      // Every control on both pages applies as soon as it changes, and the page reloads so
+      // that all of its figures come from the same recount. Until then nothing else can be
+      // changed; a refused change is put back with undo.
+      let locked = [];
+      function lockControls() {
+        locked = Array.from(document.querySelectorAll('main input, main button, aside input')).filter(c => !c.disabled);
+        locked.forEach(c => { c.disabled = true; });
+      }
+      function unlockControls() {
+        locked.forEach(c => { c.disabled = false; });
+        locked = [];
+      }
+
+      async function applyChange(url, change, undo, reload) {
+        lockControls();
+        showStatus('Recounting…');
+        try {
+          let res = await postJSON(url, change);
+          if (res.status === 409) {
+            // Nothing else counts in this repository, so what is asked for amounts to leaving
+            // the whole repository out. That is a bigger step, so it is confirmed first.
+            const conflict = await res.json();
+            if (!confirm('Nothing else is counted in ' + conflict.Repository + '. Leave the whole repository out instead?')) {
+              unlockControls();
+              undo();
+              showStatus('');
+              return;
+            }
+            res = await postJSON(url, Object.assign({}, change, {Deselect: true}));
+          }
+          if (!res.ok) throw new Error((await res.text()) || res.statusText);
+          reload();
+        } catch (err) {
+          unlockControls();
+          undo();
+          showStatus('Could not apply: ' + (err.message || err), true);
+        }
+      }
+
+      // Downloads are built when asked for, which can take a while on a large organization,
+      // so the button says so until the file is ready.
+      async function download(link, prepare) {
+        const label = link.querySelector('span');
+        const original = label.textContent;
+        link.setAttribute('aria-busy', 'true');
+        label.textContent = 'Preparing…';
+        try {
+          await prepare();
+        } catch (err) {
+          showStatus('Could not prepare the download: ' + (err.message || err), true);
+        } finally {
+          label.textContent = original;
+          link.removeAttribute('aria-busy');
+        }
+      }
+
+      async function fetchOK(url) {
+        const res = await fetch(url);
+        if (!res.ok) throw new Error((await res.text()) || res.statusText);
+        return res;
+      }
+
+      document.getElementById('downloadPdf').addEventListener('click', function(event) {
+        event.preventDefault();
+        download(this, async () => {
+          const res = await fetchOK(this.href);
+          // The server names the file after what it covers, so a report that leaves something
+          // out is never saved as the full scan.
+          const name = /filename="?([^"]+)"?/.exec(res.headers.get('Content-Disposition') || '');
+          const url = URL.createObjectURL(await res.blob());
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = name ? name[1] : 'GlobalReport.pdf';
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          URL.revokeObjectURL(url);
+        });
+      });
+
+      // The archive can be far too large to hold in memory, so it is built first and then
+      // downloaded by the browser itself.
+      document.getElementById('downloadZip').addEventListener('click', function(event) {
+        event.preventDefault();
+        download(this, async () => {
+          await fetchOK('/download?prepare=1');
+          window.location.href = '/download?ready=1';
+        });
+      });
+    </script>
+{{end}}

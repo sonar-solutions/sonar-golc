@@ -17,6 +17,7 @@ import (
 	"io/fs"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -30,6 +31,49 @@ import (
 
 //go:embed all:dist
 var distFS embed.FS
+
+//go:embed templates/*.html
+var templatesFS embed.FS
+
+// pageTemplates are the results page (results.html) and the repository page
+// (repository.html), with the parts they share in shared.html.
+var pageTemplates = template.Must(template.New("pages").Funcs(template.FuncMap{
+	"add":   func(a, b int) int { return a + b },
+	"lines": func(n int) string { return utils.FormatCodeLines(float64(n)) },
+	"comma": withThousands,
+	"share": formatShare,
+
+	"percent":       percentOf,
+	"plural":        plural,
+	"topChips":      topChips,
+	"moreLanguages": moreLanguages,
+}).ParseFS(templatesFS, "templates/*.html"))
+
+// withThousands writes a number with its thousands separated: 152,123.
+func withThousands(n int) string {
+	digits := strconv.Itoa(n)
+	for i := len(digits) - 3; i > 0 && digits[i-1] != '-'; i -= 3 {
+		digits = digits[:i] + "," + digits[i:]
+	}
+	return digits
+}
+
+// formatShare writes a percentage with one decimal, never rounding something down to
+// nothing.
+func formatShare(pct float64) string {
+	if pct > 0 && pct < 0.1 {
+		return "<0.1%"
+	}
+	return fmt.Sprintf("%.1f%%", pct)
+}
+
+// percentOf returns part's share of total as a percentage, 0 when there is no total.
+func percentOf(part, total int) float64 {
+	if total <= 0 {
+		return 0
+	}
+	return float64(part) / float64(total) * 100
+}
 
 const defaultPort = 8090
 
@@ -147,6 +191,12 @@ type RepositoryLanguageData struct {
 	// Everywhere marks a language the global set excludes, which this repository's own
 	// switch cannot change - see utils.LanguageExclusion.
 	Everywhere bool `json:"Everywhere,omitempty"`
+	// Percentage is its share of the repository's total, RelativePct its bar's width.
+	Percentage  float64 `json:"Percentage"`
+	RelativePct float64 `json:"-"`
+	// Reselects names the repository when it is left out of every total: switching one of
+	// its languages on then counts it again.
+	Reselects string `json:"-"`
 }
 
 type BranchData struct {
@@ -161,22 +211,11 @@ type BranchData struct {
 	CodeLinesF  string `json:"CodeLinesF"`
 }
 
-type FileDetail struct {
-	File        string `json:"File"`
-	Lines       int    `json:"Lines"`
-	BlankLines  int    `json:"BlankLines"`
-	Comments    int    `json:"Comments"`
-	CodeLines   int    `json:"CodeLines"`
-	LinesF      string `json:"LinesF"`
-	BlankLinesF string `json:"BlankLinesF"`
-	CommentsF   string `json:"CommentsF"`
-	CodeLinesF  string `json:"CodeLinesF"`
-}
-
 type RepositoryDetailData struct {
 	Repository       string                   `json:"Repository"`
 	MainBranch       string                   `json:"MainBranch"`
 	Organization     string                   `json:"Organization"`
+	TotalFiles       int                      `json:"TotalFiles"`
 	TotalLines       int                      `json:"TotalLines"`
 	TotalBlankLines  int                      `json:"TotalBlankLines"`
 	TotalComments    int                      `json:"TotalComments"`
@@ -186,42 +225,63 @@ type RepositoryDetailData struct {
 	TotalCommentsF   string                   `json:"TotalCommentsF"`
 	TotalCodeLinesF  string                   `json:"TotalCodeLinesF"`
 	Languages        []RepositoryLanguageData `json:"Languages"`
-	Files            []FileDetail             `json:"Files"`
-	OtherBranches    []BranchData             `json:"OtherBranches"`
-	GlobalReport     Globalinfo               `json:"GlobalReport"`
-	Platform         string                   `json:"Platform"`
-	PlatformIcon     string                   `json:"PlatformIcon"`
-	RepositoryURL    string                   `json:"RepositoryURL"`
-	NoteLOCExcluded  string                   `json:"NoteLOCExcluded"`
-	// RepoKey identifies the repository to /api/repo-languages.
+	// Tree is the repository's folders, the ones left out included and marked.
+	Tree *utils.FolderNode `json:"Tree"`
+	// Folders are the folders left out, FoldersCodeLines the code lines they would add,
+	// and FullCodeLines the total with them counted.
+	Folders          []string     `json:"Folders,omitempty"`
+	FoldersCodeLines int          `json:"FoldersCodeLines,omitempty"`
+	FullCodeLines    int          `json:"FullCodeLines"`
+	OtherBranches    []BranchData `json:"OtherBranches"`
+	Platform         string       `json:"Platform"`
+	// ShareOfTotal is the repository's percentage of everything counted.
+	ShareOfTotal float64 `json:"ShareOfTotal"`
+	// RepoKey identifies the repository to /api/repo-languages and /api/repo-folders.
 	RepoKey string `json:"RepoKey"`
 	// Deselected is set when the repository is left out of every total.
 	Deselected bool `json:"Deselected,omitempty"`
 }
 
+// CountedLanguages are the languages counted here, for the panel's main list.
+func (d *RepositoryDetailData) CountedLanguages() []RepositoryLanguageData {
+	return d.languagesWhere(func(l RepositoryLanguageData) bool { return !l.Excluded })
+}
+
+// LeftOutLanguages are the ones this repository leaves out of its own total.
+func (d *RepositoryDetailData) LeftOutLanguages() []RepositoryLanguageData {
+	return d.languagesWhere(func(l RepositoryLanguageData) bool { return l.Excluded && !l.Everywhere })
+}
+
+// LeftOutEverywhere are the ones left out of every repository, which only the results
+// page can switch.
+func (d *RepositoryDetailData) LeftOutEverywhere() []RepositoryLanguageData {
+	return d.languagesWhere(func(l RepositoryLanguageData) bool { return l.Everywhere })
+}
+
+func (d *RepositoryDetailData) languagesWhere(keep func(RepositoryLanguageData) bool) []RepositoryLanguageData {
+	var kept []RepositoryLanguageData
+	for _, lang := range d.Languages {
+		if keep(lang) {
+			kept = append(kept, lang)
+		}
+	}
+	return kept
+}
+
 type PageData struct {
-	Languages       []LanguageData
-	RawLanguages    []LanguageData      // unsummarized per-language rows, as served by /api/languages
-	GlobalReport    Globalinfo          // adjusted for deselected repos; see utils.AdjustGlobalInfo
-	Repositories    []RepositoryData    // repositories counted in the totals above
-	SkippedRepos    []utils.SkippedRepo // repos the analysis phase could not complete (clone timeout/failure, analysis error)
-	ScanSummary     *ScanSummaryView    // per-run repository breakdown; nil on older result sets
-	NoteLOCExcluded string              // which languages the totals leave out
-	Platform        string
+	Languages    []LanguageData
+	RawLanguages []LanguageData      // unsummarized per-language rows, as served by /api/languages
+	GlobalReport Globalinfo          // adjusted for deselected repos; see utils.AdjustGlobalInfo
+	Repositories []RepositoryData    // repositories counted in the totals above
+	SkippedRepos []utils.SkippedRepo // repos the analysis phase could not complete (clone timeout/failure, analysis error)
+	ScanSummary  *ScanSummaryView    // per-run repository breakdown; nil on older result sets
+	Platform     string
 
-	// Language exclusion: languages analyzed but left out of every total. The page's
-	// switches render from Languages[].Excluded; these describe the selection as a whole.
-	ExcludedLanguages          []string // the excluded languages this scan found, sorted
-	ExcludedLanguagesIsDefault bool
-	ExcludedLanguagesCodeLines string // formatted LOC the excluded languages account for
-	DefaultExcludedLanguages   []string
-	ReposWithOwnExclusions     int    // repositories excluding languages of their own
-	RepoExcludedCodeLines      string // formatted LOC those exclusions leave out
+	ReposWithOwnExclusions int // repositories excluding languages of their own
 
-	// SelectionActive is true when either selection departs from the full scan, which is
-	// when the customized reports are offered. SelectionLabel says how, for their heading.
+	// SelectionActive is true when the page departs from the full scan, which is when
+	// there is something to reset and a separate report to build.
 	SelectionActive bool
-	SelectionLabel  string
 
 	// Deselection: repositories analyzed but removed from every total by the user.
 	// Deselected is empty and RawTotalLinesOfCode equals GlobalReport.TotalLinesOfCode
@@ -233,12 +293,269 @@ type PageData struct {
 	// change hard to judge and the row hard to find again.
 	TableRows           []RepositoryData
 	Deselected          []RepositoryData
-	DeselectedKeys      []string // same set as Deselected, for the page's JavaScript
 	DeselectedCount     int
-	DeselectedCodeLines string // formatted LOC removed from the totals
 	RawTotalLinesOfCode string // total across every analyzed repository, for comparison
 	ScannedRepositories int    // counted + deselected, i.e. every repository with results
-	TopLanguagesShown   int    // how many languages the Top Languages column lists
+
+	// NotCounted lists the repositories the scan found but did not analyze.
+	NotCounted NotCountedView
+	// LeftOut says what the user changed, for the banner above the table.
+	LeftOut LeftOutView
+}
+
+// TotalCodeLines is every line counted right now.
+func (p PageData) TotalCodeLines() int {
+	total := 0
+	for _, repo := range p.Repositories {
+		total += repo.CodeLines
+	}
+	return total
+}
+
+// LargestCodeLines is the size of the largest repository counted, which the table's bars
+// are drawn against.
+func (p PageData) LargestCodeLines() int {
+	largest := 0
+	for _, repo := range p.Repositories {
+		largest = max(largest, repo.CodeLines)
+	}
+	return largest
+}
+
+// PlatformLabel names where the repositories came from.
+func (p PageData) PlatformLabel() string {
+	switch p.GlobalReport.DevOpsPlatform {
+	case "github":
+		return "GitHub"
+	case "gitlab":
+		return "GitLab"
+	case "bitbucket":
+		return "Bitbucket Cloud"
+	case "bitbucket_dc":
+		return "Bitbucket Data Center"
+	case "azure":
+		return "Azure DevOps"
+	default:
+		return ""
+	}
+}
+
+// Changed reports whether the user changed anything about a repository.
+func (p PageData) Changed(row RepositoryData) bool { return p.LeftOut.changedKeys[row.Key] }
+
+// FoundLine says what became of every repository the scan found, e.g. "1,139 found: 511
+// archived, 2 empty". Empty when they are all counted, or when the scan kept no summary.
+func (p PageData) FoundLine() string {
+	if p.ScanSummary == nil {
+		return ""
+	}
+	var parts []string
+	for _, part := range []struct {
+		count int
+		label string
+	}{
+		{p.ScanSummary.Archived, "archived"},
+		{p.ScanSummary.Empty, "empty"},
+		{p.ScanSummary.Excluded, "excluded in the scan settings"},
+		{p.ScanSummary.Skipped, "not analyzed"},
+		{p.ScanSummary.Deselected, "left out by you"},
+	} {
+		if part.count > 0 {
+			parts = append(parts, withThousands(part.count)+" "+part.label)
+		}
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return withThousands(p.ScanSummary.Scanned) + " found: " + strings.Join(parts, ", ")
+}
+
+// CountedLanguages are the languages that count, for the panel's main list.
+func (p PageData) CountedLanguages() []LanguageData {
+	return p.languagesWhere(func(l LanguageData) bool { return !l.Excluded })
+}
+
+// LeftOutLanguages are the languages the user switched off for every repository.
+func (p PageData) LeftOutLanguages() []LanguageData {
+	defaults := utils.DefaultLanguageExclusion()
+	return p.languagesWhere(func(l LanguageData) bool { return l.Excluded && !defaults.Excludes(l.Language) })
+}
+
+// DefaultLeftOutLanguages are the ones left out because SonarQube does not count them
+// with its default settings.
+func (p PageData) DefaultLeftOutLanguages() []LanguageData {
+	defaults := utils.DefaultLanguageExclusion()
+	return p.languagesWhere(func(l LanguageData) bool { return l.Excluded && defaults.Excludes(l.Language) })
+}
+
+func (p PageData) languagesWhere(keep func(LanguageData) bool) []LanguageData {
+	var kept []LanguageData
+	for _, lang := range p.Languages {
+		if keep(lang) {
+			kept = append(kept, lang)
+		}
+	}
+	return kept
+}
+
+// NotCountedView is the repositories found but not analyzed, by reason.
+type NotCountedView struct {
+	Archived []utils.NotCountedRepo
+	Empty    []utils.NotCountedRepo
+}
+
+// Total is how many repositories the box lists.
+func (v NotCountedView) Total() int { return len(v.Archived) + len(v.Empty) }
+
+func buildNotCountedView(repos []utils.NotCountedRepo) NotCountedView {
+	var view NotCountedView
+	for _, repo := range repos {
+		if repo.Reason == utils.NotCountedEmpty {
+			view.Empty = append(view.Empty, repo)
+		} else {
+			view.Archived = append(view.Archived, repo)
+		}
+	}
+	// The most recently used first: those are the ones worth a second look.
+	sort.SliceStable(view.Archived, func(i, j int) bool { return view.Archived[i].LastPush > view.Archived[j].LastPush })
+	return view
+}
+
+// LeftOutView describes how the page departs from the full scan.
+type LeftOutView struct {
+	// Items are what is left out, e.g. "1 folder in web-app".
+	Items []string
+	// Added are the languages counted although SonarQube would not by default.
+	Added string
+	// Lines is how many code lines that takes off the full scan, or adds when More is set.
+	Lines    string
+	More     bool
+	FullScan string
+	// ReviewURL is the page of the one repository changed; ChangedRepos is how many were,
+	// and changedKeys which.
+	ReviewURL    string
+	ChangedRepos int
+	changedKeys  map[string]bool
+}
+
+// buildLeftOutView describes the current selection. rows is every repository as the table
+// lists it, languages the page's languages, and fullScan the lines the full scan counts.
+func buildLeftOutView(rows []RepositoryData, languages []LanguageData, excluded utils.LanguageExclusion, fullScan int) LeftOutView {
+	view := LeftOutView{FullScan: utils.FormatCodeLines(float64(fullScan))}
+
+	repoLanguages := excluded.RepoExclusions()
+	var deselected, withLanguages, withFolders, changed []RepositoryData
+	folders, counted := 0, 0
+	for _, row := range rows {
+		counted += row.CodeLines
+		switch {
+		case row.Deselected:
+			deselected = append(deselected, row)
+		case len(repoLanguages[row.Key]) == 0 && len(row.FoldersLeftOut) == 0:
+			continue
+		}
+		changed = append(changed, row)
+		if row.Deselected {
+			continue
+		}
+		if len(repoLanguages[row.Key]) > 0 {
+			withLanguages = append(withLanguages, row)
+		}
+		if len(row.FoldersLeftOut) > 0 {
+			withFolders = append(withFolders, row)
+			folders += len(row.FoldersLeftOut)
+		}
+	}
+
+	where := func(repos []RepositoryData) string {
+		if len(repos) == 1 {
+			return repos[0].Repository
+		}
+		return fmt.Sprintf("%d repositories", len(repos))
+	}
+	if len(deselected) > 0 {
+		view.Items = append(view.Items, where(deselected))
+	}
+	defaults := utils.DefaultLanguageExclusion()
+	var off, on []string
+	for _, lang := range languages {
+		if isDefault := defaults.Excludes(lang.Language); lang.Excluded && !isDefault {
+			off = append(off, lang.Language)
+		} else if !lang.Excluded && isDefault {
+			on = append(on, lang.Language)
+		}
+	}
+	if len(off) > 0 {
+		view.Items = append(view.Items, strings.Join(off, ", ")+" in every repository")
+	}
+	view.Added = strings.Join(on, ", ")
+	if len(withLanguages) == 1 {
+		view.Items = append(view.Items, strings.Join(repoLanguages[withLanguages[0].Key], ", ")+" in "+withLanguages[0].Repository)
+	} else if len(withLanguages) > 1 {
+		view.Items = append(view.Items, "some languages in "+where(withLanguages))
+	}
+	if folders > 0 {
+		view.Items = append(view.Items, plural(folders, "folder")+" in "+where(withFolders))
+	}
+
+	view.ChangedRepos = len(changed)
+	view.changedKeys = make(map[string]bool, len(changed))
+	for _, row := range changed {
+		view.changedKeys[row.Key] = true
+	}
+	if len(changed) == 1 {
+		view.ReviewURL = repositoryPageURL(changed[0].Repository, changed[0].Branch)
+	}
+	difference := fullScan - counted
+	if difference < 0 {
+		view.More = true
+		difference = -difference
+	}
+	view.Lines = utils.FormatCodeLines(float64(difference))
+	return view
+}
+
+// plural writes a count and its noun: "1 folder", "1,242 folders", "2 repositories".
+func plural(n int, noun string) string {
+	if n != 1 {
+		if stem, ok := strings.CutSuffix(noun, "y"); ok {
+			noun = stem + "ies"
+		} else {
+			noun += "s"
+		}
+	}
+	return withThousands(n) + " " + noun
+}
+
+// chipsShown is how many languages a repository's row offers a checkbox for; its page has
+// the rest.
+const chipsShown = 2
+
+// topChips are the largest languages of a repository that its row can switch. The ones
+// left out of every repository are not among them: those are switched in the panel.
+func topChips(row RepositoryData) []utils.LanguageShare {
+	chips := make([]utils.LanguageShare, 0, chipsShown)
+	for _, chip := range row.LanguageChips {
+		if !chip.Everywhere && len(chips) < chipsShown {
+			chips = append(chips, chip)
+		}
+	}
+	return chips
+}
+
+// moreLanguages is how many languages a repository has beyond the ones its row shows.
+func moreLanguages(row RepositoryData) int {
+	languages := 0
+	for _, codeLines := range row.LanguageLines {
+		if codeLines > 0 {
+			languages++
+		}
+	}
+	return languages - len(topChips(row))
+}
+
+func repositoryPageURL(repository, branch string) string {
+	return (&url.URL{Path: "/repository/" + repository + "/" + branch}).String()
 }
 
 // ScanSummaryView is the template-facing view of utils.ScanSummary. Analyzed is
@@ -298,33 +615,6 @@ func publish(pd PageData) {
 	currentPage = pd
 	globalInfo = pd.GlobalReport
 	languageData = pd.RawLanguages
-}
-
-// commonPathPrefix returns the longest common slash-separated directory prefix
-// shared by all paths (already normalised to forward slashes).
-func commonPathPrefix(paths []string) string {
-	if len(paths) == 0 {
-		return ""
-	}
-	// Split each path into directory segments (drop the filename)
-	dirOf := func(p string) string {
-		idx := strings.LastIndex(p, "/")
-		if idx < 0 {
-			return ""
-		}
-		return p[:idx+1] // include trailing slash
-	}
-	prefix := dirOf(paths[0])
-	for _, p := range paths[1:] {
-		d := dirOf(p)
-		for !strings.HasPrefix(d, prefix) {
-			prefix = dirOf(strings.TrimRight(prefix, "/"))
-			if prefix == "" {
-				return ""
-			}
-		}
-	}
-	return prefix
 }
 
 // isMainBranch checks if a branch name is a main/default branch
@@ -481,21 +771,6 @@ func getOtherBranchesData(orgName, repoName, currentBranch string) []BranchData 
 	return branches
 }
 
-func getPlatformInfoAndURL(platform, org, repo string) (string, string) {
-	switch platform {
-	case "github":
-		return "fab fa-github", fmt.Sprintf("https://github.com/%s/%s", org, repo)
-	case "gitlab":
-		return "fab fa-gitlab", fmt.Sprintf("https://gitlab.com/%s/%s", org, repo)
-	case "bitbucket":
-		return "fab fa-bitbucket", fmt.Sprintf("https://bitbucket.org/%s/%s", org, repo)
-	case "azure":
-		return "fab fa-microsoft", fmt.Sprintf("https://dev.azure.com/%s/_git/%s", org, repo)
-	default:
-		return "fab fa-github", fmt.Sprintf("https://github.com/%s/%s", org, repo)
-	}
-}
-
 func getRepositoryDetailData(repoName, branchName string) (*RepositoryDetailData, error) {
 	// Detect platform and read analysis results
 	platform, analysisFile, err := detectPlatformAndReadAnalysis()
@@ -550,17 +825,11 @@ func getRepositoryDetailData(repoName, branchName string) (*RepositoryDetailData
 	}
 
 	var byFileReport struct {
-		TotalLines      int `json:"TotalLines"`
-		TotalBlankLines int `json:"TotalBlankLines"`
-		TotalComments   int `json:"TotalComments"`
-		TotalCodeLines  int `json:"TotalCodeLines"`
-		Results         []struct {
-			File       string `json:"File"`
-			Lines      int    `json:"Lines"`
-			BlankLines int    `json:"BlankLines"`
-			Comments   int    `json:"Comments"`
-			CodeLines  int    `json:"CodeLines"`
-		} `json:"Results"`
+		TotalLines      int              `json:"TotalLines"`
+		TotalBlankLines int              `json:"TotalBlankLines"`
+		TotalComments   int              `json:"TotalComments"`
+		TotalCodeLines  int              `json:"TotalCodeLines"`
+		Results         []utils.RepoFile `json:"Results"`
 	}
 
 	err = json.Unmarshal(byFileData, &byFileReport)
@@ -600,106 +869,83 @@ func getRepositoryDetailData(repoName, branchName string) (*RepositoryDetailData
 		return nil, fmt.Errorf("error decoding bylanguage report: %v", err)
 	}
 
-	// Read global report
-	globalData, err := os.ReadFile(globalReportFile)
-	if err != nil {
-		return nil, fmt.Errorf("error reading GlobalReport.json: %v", err)
-	}
-
-	var globalInfo Globalinfo
-	err = json.Unmarshal(globalData, &globalInfo)
-	if err != nil {
-		return nil, fmt.Errorf("error decoding GlobalReport.json: %v", err)
-	}
-
 	// The repository counts under the global set plus its own exclusions, and its switches
 	// address it by the same key the results page uses.
 	repoKey := utils.DeselectionKeyForRepo(platform, firstPart, repoName, branchName)
 	excluded := utils.LoadLanguageExclusion(resultsBaseDir).ForRepo(repoKey)
 
+	// What the repository leaves out by folder comes off every figure first, as if those
+	// files had not been scanned.
+	folders := excluded.Folders()
+	foldersTotal := folders.Total()
+
 	// Process language data to add formatted fields
-	var formattedLanguages []RepositoryLanguageData
+	totalCodeLines := 0
+	largest := 0
+	formattedLanguages := make([]RepositoryLanguageData, 0, len(languageReport.Results))
 	for _, lang := range languageReport.Results {
-		formattedLang := RepositoryLanguageData{
-			Language:    lang.Language,
-			Files:       lang.Files,
-			Lines:       lang.Lines,
-			BlankLines:  lang.BlankLines,
-			Comments:    lang.Comments,
-			CodeLines:   lang.CodeLines,
-			FilesF:      utils.FormatCodeLines(float64(lang.Files)),
-			LinesF:      utils.FormatCodeLines(float64(lang.Lines)),
-			BlankLinesF: utils.FormatCodeLines(float64(lang.BlankLines)),
-			CommentsF:   utils.FormatCodeLines(float64(lang.Comments)),
-			CodeLinesF:  utils.FormatCodeLines(float64(lang.CodeLines)),
-			Excluded:    excluded.Excludes(lang.Language),
-			Everywhere:  excluded.ExcludesEverywhere(lang.Language),
+		out := folders.Languages[lang.Language]
+		lang.Files -= out.Files
+		lang.Lines -= out.Lines
+		lang.BlankLines -= out.BlankLines
+		lang.Comments -= out.Comments
+		lang.CodeLines -= out.CodeLines
+		lang.FilesF = utils.FormatCodeLines(float64(lang.Files))
+		lang.LinesF = utils.FormatCodeLines(float64(lang.Lines))
+		lang.BlankLinesF = utils.FormatCodeLines(float64(lang.BlankLines))
+		lang.CommentsF = utils.FormatCodeLines(float64(lang.Comments))
+		lang.CodeLinesF = utils.FormatCodeLines(float64(lang.CodeLines))
+		lang.Excluded = excluded.Excludes(lang.Language)
+		lang.Everywhere = excluded.ExcludesEverywhere(lang.Language)
+		if !lang.Excluded {
+			totalCodeLines += lang.CodeLines
+			largest = max(largest, lang.CodeLines)
 		}
-		formattedLanguages = append(formattedLanguages, formattedLang)
+		formattedLanguages = append(formattedLanguages, lang)
 	}
-
-	// Build per-file list (populated when byfile report has file-level Results).
-	// Strip the common directory prefix so paths are relative to the repo root.
-	// This is needed on Windows where goloc stores full temp clone paths.
-	var rawPaths []string
-	for _, f := range byFileReport.Results {
-		rawPaths = append(rawPaths, filepath.ToSlash(f.File))
-	}
-	prefix := commonPathPrefix(rawPaths)
-	var formattedFiles []FileDetail
-	for _, f := range byFileReport.Results {
-		rel := strings.TrimPrefix(filepath.ToSlash(f.File), prefix)
-		rel = strings.TrimPrefix(rel, "/")
-		if rel == "" {
-			rel = filepath.Base(f.File)
-		}
-		formattedFiles = append(formattedFiles, FileDetail{
-			File:        rel,
-			Lines:       f.Lines,
-			BlankLines:  f.BlankLines,
-			Comments:    f.Comments,
-			CodeLines:   f.CodeLines,
-			LinesF:      utils.FormatCodeLines(float64(f.Lines)),
-			BlankLinesF: utils.FormatCodeLines(float64(f.BlankLines)),
-			CommentsF:   utils.FormatCodeLines(float64(f.Comments)),
-			CodeLinesF:  utils.FormatCodeLines(float64(f.CodeLines)),
-		})
-	}
-
-	// Get platform info and repository URL
-	platformIcon, repositoryURL := getPlatformInfoAndURL(platform, orgName, repoName)
-
-	// Code lines for report total: leave out the excluded languages, as every other total does
-	totalCodeLinesForReport := byFileReport.TotalCodeLines
-	for _, lang := range languageReport.Results {
-		if excluded.Excludes(lang.Language) {
-			totalCodeLinesForReport -= lang.CodeLines
+	for i := range formattedLanguages {
+		if lang := &formattedLanguages[i]; !lang.Excluded {
+			lang.Percentage = percentOf(lang.CodeLines, totalCodeLines)
+			lang.RelativePct = percentOf(lang.CodeLines, largest)
 		}
 	}
+	// Largest first, and by name where they tie, so a row never moves on its own.
+	sort.SliceStable(formattedLanguages, func(i, j int) bool {
+		if formattedLanguages[i].CodeLines != formattedLanguages[j].CodeLines {
+			return formattedLanguages[i].CodeLines > formattedLanguages[j].CodeLines
+		}
+		return formattedLanguages[i].Language < formattedLanguages[j].Language
+	})
 
 	// Get other branches by finding all byfile reports for this repository
 	otherBranches := getOtherBranchesData(orgName, repoName, branchName)
+
+	totalLines := byFileReport.TotalLines - foldersTotal.Lines
+	totalBlankLines := byFileReport.TotalBlankLines - foldersTotal.BlankLines
+	totalComments := byFileReport.TotalComments - foldersTotal.Comments
+	foldersCodeLines := folders.CountedCodeLines(excluded)
 
 	repoDetail := &RepositoryDetailData{
 		Repository:       repoName,
 		MainBranch:       branchName,
 		Organization:     orgName,
-		TotalLines:       byFileReport.TotalLines,
-		TotalBlankLines:  byFileReport.TotalBlankLines,
-		TotalComments:    byFileReport.TotalComments,
-		TotalCodeLines:   totalCodeLinesForReport,
-		TotalLinesF:      utils.FormatCodeLines(float64(byFileReport.TotalLines)),
-		TotalBlankLinesF: utils.FormatCodeLines(float64(byFileReport.TotalBlankLines)),
-		TotalCommentsF:   utils.FormatCodeLines(float64(byFileReport.TotalComments)),
-		TotalCodeLinesF:  utils.FormatCodeLines(float64(totalCodeLinesForReport)),
+		TotalFiles:       len(byFileReport.Results) - foldersTotal.Files,
+		TotalLines:       totalLines,
+		TotalBlankLines:  totalBlankLines,
+		TotalComments:    totalComments,
+		TotalCodeLines:   totalCodeLines,
+		TotalLinesF:      utils.FormatCodeLines(float64(totalLines)),
+		TotalBlankLinesF: utils.FormatCodeLines(float64(totalBlankLines)),
+		TotalCommentsF:   utils.FormatCodeLines(float64(totalComments)),
+		TotalCodeLinesF:  utils.FormatCodeLines(float64(totalCodeLines)),
 		Languages:        formattedLanguages,
-		Files:            formattedFiles,
+		Tree:             utils.BuildFolderTree(repoName, byFileReport.Results, excluded),
+		Folders:          folders.Folders,
+		FoldersCodeLines: foldersCodeLines,
+		FullCodeLines:    totalCodeLines + foldersCodeLines,
 		OtherBranches:    otherBranches,
-		GlobalReport:     globalInfo,
 		Platform:         platform,
-		PlatformIcon:     platformIcon,
-		RepositoryURL:    repositoryURL,
-		NoteLOCExcluded:  excluded.RepoNote(),
+		ShareOfTotal:     percentOf(totalCodeLines, snapshot().TotalCodeLines()),
 		RepoKey:          repoKey,
 		Deselected:       utils.LoadDeselectionSet(resultsBaseDir).Contains(repoKey),
 	}
@@ -709,8 +955,12 @@ func getRepositoryDetailData(repoName, branchName string) (*RepositoryDetailData
 	if repoDetail.Deselected {
 		repoDetail.TotalCodeLines = 0
 		repoDetail.TotalCodeLinesF = utils.FormatCodeLines(0)
+		repoDetail.ShareOfTotal = 0
 		for i := range repoDetail.Languages {
 			repoDetail.Languages[i].Excluded = true
+			if !repoDetail.Languages[i].Everywhere {
+				repoDetail.Languages[i].Reselects = repoName
+			}
 		}
 	}
 
@@ -774,10 +1024,28 @@ func ZipDirectory(source, target string) error {
 	})
 }
 
+// zipResults builds the archive of every result and serves it. The page asks for the two
+// in turn - ?prepare=1 builds it, ?ready=1 serves what was just built - because building a
+// large one takes a while, and the page can only tell the user so if it knows when it ends.
 func zipResults(w http.ResponseWriter, r *http.Request) {
-	resultsDir := "./Results"
-	target := "Results.zip"
+	if r.URL.Query().Get("ready") == "" {
+		if err := buildResultsZip(); err != nil {
+			http.Error(w, "Error creating zip file", http.StatusInternalServerError)
+			return
+		}
+		if r.URL.Query().Get("prepare") != "" {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+	}
+	w.Header().Set(contentTypeHeader, applicationZipType)
+	w.Header().Set("Content-Disposition", "attachment; filename="+resultsZipFile)
+	http.ServeFile(w, r, resultsZipFile)
+}
 
+const resultsZipFile = "Results.zip"
+
+func buildResultsZip() error {
 	// Bring every offered report up to date first. Reports are generated on demand, so
 	// without this the archive could contain artifacts built from an earlier selection —
 	// and unlike a single download, nothing about a ZIP tells the recipient that.
@@ -791,16 +1059,7 @@ func zipResults(w http.ResponseWriter, r *http.Request) {
 	}
 	regenerateMu.Unlock()
 
-	err := ZipDirectory(resultsDir, target)
-	if err != nil {
-		http.Error(w, "Error creating zip file", http.StatusInternalServerError)
-		return
-	}
-
-	w.Header().Set(contentTypeHeader, applicationZipType)
-	w.Header().Set("Content-Disposition", "attachment; filename=Results.zip")
-
-	http.ServeFile(w, r, "Results.zip")
+	return ZipDirectory("./Results", resultsZipFile)
 }
 
 // buildLanguageSummary converts raw language data into a sorted, percentage-annotated
@@ -850,30 +1109,17 @@ func buildLanguageSummary(rawData []LanguageData, excluded utils.LanguageExclusi
 		}
 		return languages[i].Language < languages[j].Language
 	})
-	// Bars show the lines each row displays: what counts, or for a language excluded
-	// everywhere, what it would add. The order stays by scanned size, so switching a
-	// language off in some repositories shortens its bar without moving its row.
+	// Bars are drawn against the largest language that counts. The order stays by scanned
+	// size, so switching a language off in some repositories shortens its bar without
+	// moving its row.
 	maxLOC := 0
 	for _, lang := range languages {
-		if shown := lang.shownLines(); shown > maxLOC {
-			maxLOC = shown
-		}
+		maxLOC = max(maxLOC, lang.CountedLines)
 	}
-	if maxLOC > 0 {
-		for i := range languages {
-			languages[i].RelativePct = float64(languages[i].shownLines()) / float64(maxLOC) * 100
-		}
+	for i := range languages {
+		languages[i].RelativePct = percentOf(languages[i].CountedLines, maxLOC)
 	}
 	return languages
-}
-
-// shownLines is the figure the Languages card shows for a language: the lines that count,
-// or all of them for a language excluded everywhere, which the card marks excluded.
-func (l LanguageData) shownLines() int {
-	if l.Excluded {
-		return l.CodeLines
-	}
-	return l.CountedLines
 }
 
 // withLanguagesOnlyInDeselected appends a zero-line row for every scanned language that
@@ -983,21 +1229,6 @@ func loadApplicationData() (PageData, error) {
 			return pageData, fmt.Errorf("error reading per-repository result files: %v", err)
 		}
 	}
-	// The page names only the excluded languages this scan actually found: the selection
-	// also holds defaults with nothing to exclude, and "JSON · 0 LOC" would read as a count.
-	excludedCodeLines := 0
-	repoExcludedCodeLines := 0
-	excludedPresent := []string{}
-	for _, lang := range languages {
-		if lang.Excluded {
-			excludedCodeLines += lang.CodeLines
-			excludedPresent = append(excludedPresent, lang.Language)
-		} else {
-			repoExcludedCodeLines += lang.CodeLines - lang.CountedLines
-		}
-	}
-	sort.Strings(excludedPresent)
-
 	data0, err := os.ReadFile(globalReportFile)
 	if err != nil {
 		return pageData, fmt.Errorf("error reading GlobalReport.json file: %v", err)
@@ -1023,6 +1254,17 @@ func loadApplicationData() (PageData, error) {
 		rawTotalLOC = utils.FormatCodeLines(float64(all))
 	}
 
+	// The full scan is what the reset button returns to: every repository, folder and
+	// language SonarQube counts by default.
+	_, fullScanTotals, err := utils.CollectResultTotals(resultsBaseDir, nil, utils.DefaultLanguageExclusion())
+	if err != nil {
+		return pageData, fmt.Errorf("error reading per-repository result files: %v", err)
+	}
+	fullScan := 0
+	for _, rt := range fullScanTotals {
+		fullScan += rt.CodeLines
+	}
+
 	repositoryData, err := getRepositoryData()
 	if err != nil {
 		fmt.Println("❌ Error loading repository data:", err)
@@ -1039,12 +1281,6 @@ func loadApplicationData() (PageData, error) {
 
 	// GlobalReport.json holds the figures as scanned and is never rewritten, so the
 	// headline numbers are re-derived here for the deselected set.
-	deselectedCodeLines := 0
-	deselectedKeys := make([]string, 0, len(deselected))
-	for _, repo := range deselected {
-		deselectedCodeLines += repo.CodeLines
-		deselectedKeys = append(deselectedKeys, repo.Key)
-	}
 	info = adjustGlobalInfo(info, languages, repositoryData, len(deselected), excluded)
 
 	detectedPlatform, _, _ := detectPlatformAndReadAnalysis()
@@ -1058,61 +1294,28 @@ func loadApplicationData() (PageData, error) {
 	scanSummary := buildScanSummaryView(utils.LoadScanSummary("Results"), len(skippedRepos), len(deselected))
 
 	pageData = PageData{
-		Languages:       languages,
-		RawLanguages:    rawLanguages,
-		GlobalReport:    info,
-		Repositories:    repositoryData,
-		SkippedRepos:    skippedRepos,
-		ScanSummary:     scanSummary,
-		NoteLOCExcluded: counted.Note(),
-		Platform:        detectedPlatform,
+		Languages:    languages,
+		RawLanguages: rawLanguages,
+		GlobalReport: info,
+		Repositories: repositoryData,
+		SkippedRepos: skippedRepos,
+		ScanSummary:  scanSummary,
+		Platform:     detectedPlatform,
 
-		ExcludedLanguages:          excludedPresent,
-		ExcludedLanguagesIsDefault: excluded.GlobalIsDefault(),
-		ReposWithOwnExclusions:     len(counted.RepoExclusions()),
-		RepoExcludedCodeLines:      utils.FormatCodeLines(float64(repoExcludedCodeLines)),
-		ExcludedLanguagesCodeLines: utils.FormatCodeLines(float64(excludedCodeLines)),
-		DefaultExcludedLanguages:   utils.DefaultLanguageExclusion().Languages(),
-		SelectionActive:            len(deselected) > 0 || !excluded.IsDefault(),
-		SelectionLabel:             selectionLabel(len(deselected), counted, excludedPresent),
+		ReposWithOwnExclusions: len(counted.RepoExclusions()),
+		SelectionActive:        len(deselected) > 0 || !excluded.IsDefault(),
 
 		TableRows:           tableRows,
 		Deselected:          deselected,
-		DeselectedKeys:      deselectedKeys,
 		DeselectedCount:     len(deselected),
 		ScannedRepositories: len(repositoryData) + len(deselected),
-		TopLanguagesShown:   utils.TopLanguagesShown,
-		DeselectedCodeLines: utils.FormatCodeLines(float64(deselectedCodeLines)),
 		RawTotalLinesOfCode: rawTotalLOC,
+
+		NotCounted: buildNotCountedView(utils.LoadNotCountedRepos(resultsBaseDir)),
+		LeftOut:    buildLeftOutView(tableRows, languages, excluded, fullScan),
 	}
 
 	return pageData, nil
-}
-
-// selectionLabel describes how the current selection departs from the full scan, e.g.
-// "2 repositories deselected · JSON excluded". Empty when nothing does.
-func selectionLabel(deselectedCount int, excluded utils.LanguageExclusion, excludedPresent []string) string {
-	var parts []string
-	switch {
-	case deselectedCount == 1:
-		parts = append(parts, "1 repository deselected")
-	case deselectedCount > 1:
-		parts = append(parts, fmt.Sprintf("%d repositories deselected", deselectedCount))
-	}
-	if !excluded.GlobalIsDefault() {
-		if len(excludedPresent) == 0 {
-			parts = append(parts, "every language counted")
-		} else {
-			parts = append(parts, strings.Join(excludedPresent, ", ")+" excluded")
-		}
-	}
-	switch n := len(excluded.RepoExclusions()); {
-	case n == 1:
-		parts = append(parts, "1 repository with its own language exclusions")
-	case n > 1:
-		parts = append(parts, fmt.Sprintf("%d repositories with their own language exclusions", n))
-	}
-	return strings.Join(parts, " · ")
 }
 
 // buildTableRows returns every repository in its original ranked order, flagging the
@@ -1725,8 +1928,11 @@ func applyLanguageExclusion(requested []string) (*LanguageExclusionResponse, err
 			kept = append(kept, lang)
 		}
 	}
-	// Only the global set changes here; each repository keeps its own exclusions.
-	excluded := utils.NewLanguageExclusion(kept).WithRepoExclusions(utils.LoadLanguageExclusion(resultsBaseDir).RepoExclusions())
+	// Only the global set changes here; each repository keeps its own languages and folders.
+	current := utils.LoadLanguageExclusion(resultsBaseDir)
+	excluded := utils.NewLanguageExclusion(kept).
+		WithRepoExclusions(current.RepoExclusions()).
+		WithFolderCuts(current.FolderCuts())
 
 	counted := 0
 	for _, lang := range available {
@@ -1817,20 +2023,21 @@ type RepoLanguageResponse struct {
 	Reselected bool `json:"Reselected,omitempty"`
 }
 
-// LastLanguageConflict is the 409 body for a change that would exclude a repository's last
-// counted language. The page offers to deselect the repository and, if the user agrees,
+// NothingLeftConflict is the 409 body for a change that would leave a repository counting
+// nothing: excluding its last counted language, or its last counted folder. The page offers to deselect the repository and, if the user agrees,
 // repeats the request with Deselect set.
-type LastLanguageConflict struct {
+type NothingLeftConflict struct {
 	Error      string `json:"Error"`
 	Key        string `json:"Key"`
 	Repository string `json:"Repository"`
-	Language   string `json:"Language"`
+	Language   string `json:"Language,omitempty"`
+	Folder     string `json:"Folder,omitempty"`
 }
 
-// errLastLanguage asks for confirmation before deselecting a repository.
-type errLastLanguage struct{ conflict LastLanguageConflict }
+// errNothingLeft asks for confirmation before deselecting a repository.
+type errNothingLeft struct{ conflict NothingLeftConflict }
 
-func (e errLastLanguage) Error() string { return e.conflict.Error }
+func (e errNothingLeft) Error() string { return e.conflict.Error }
 
 // errRepoLanguageRequest is a request that is well-formed but cannot be carried out,
 // answered with 422 rather than 500 for the reason errAllDeselected gives.
@@ -1863,26 +2070,8 @@ func handleRepoLanguages(w http.ResponseWriter, r *http.Request) {
 	defer selectionMu.Unlock()
 
 	resp, err := applyRepoLanguageChange(req)
-	var unprocessable errRepoLanguageRequest
-	var notFound errRepoLanguageNotFound
-	var lastLanguage errLastLanguage
-	switch {
-	case errors.As(err, &lastLanguage):
-		w.Header().Set(contentTypeHeader, applicationJSONType)
-		w.WriteHeader(http.StatusConflict)
-		json.NewEncoder(w).Encode(lastLanguage.conflict)
-		return
-	case errors.Is(err, errAllDeselected):
-		http.Error(w, "this is the last counted repository and cannot be deselected — switch another repository back on first", http.StatusUnprocessableEntity)
-		return
-	case errors.As(err, &unprocessable):
-		http.Error(w, err.Error(), http.StatusUnprocessableEntity)
-		return
-	case errors.As(err, &notFound):
-		http.Error(w, err.Error(), http.StatusNotFound)
-		return
-	case err != nil:
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+	if err != nil {
+		writeRepoChangeError(w, err)
 		return
 	}
 
@@ -1890,6 +2079,183 @@ func handleRepoLanguages(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set(contentTypeHeader, applicationJSONType)
 	json.NewEncoder(w).Encode(resp)
+}
+
+// writeRepoChangeError answers a refused change to one repository's languages or folders.
+func writeRepoChangeError(w http.ResponseWriter, err error) {
+	var unprocessable errRepoLanguageRequest
+	var notFound errRepoLanguageNotFound
+	var nothingLeft errNothingLeft
+	switch {
+	case errors.As(err, &nothingLeft):
+		w.Header().Set(contentTypeHeader, applicationJSONType)
+		w.WriteHeader(http.StatusConflict)
+		json.NewEncoder(w).Encode(nothingLeft.conflict)
+	case errors.Is(err, errAllDeselected):
+		http.Error(w, "this is the last counted repository and cannot be deselected — switch another repository back on first", http.StatusUnprocessableEntity)
+	case errors.As(err, &unprocessable):
+		http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+	case errors.As(err, &notFound), errors.Is(err, utils.ErrUnknownFolder):
+		http.Error(w, err.Error(), http.StatusNotFound)
+	default:
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+	}
+}
+
+// RepoFolderRequest is the payload of POST /api/repo-folders: count or leave out one
+// folder of one repository, or count all of its folders again (Reset).
+type RepoFolderRequest struct {
+	Key     string `json:"Key"`
+	Folder  string `json:"Folder"`
+	Counted *bool  `json:"Counted"`
+	Reset   bool   `json:"Reset"`
+	// Deselect confirms that leaving out the last folder that counts should deselect the
+	// repository instead - see RepoLanguageRequest.
+	Deselect bool `json:"Deselect"`
+}
+
+// RepoFolderResponse reports the repository's state after the change.
+type RepoFolderResponse struct {
+	Key              string   `json:"Key"`
+	Folders          []string `json:"Folders"`
+	CodeLines        int      `json:"CodeLines"`
+	TotalLinesOfCode string   `json:"TotalLinesOfCode"`
+	Deselected       bool     `json:"Deselected,omitempty"`
+}
+
+// handleRepoFolders applies one change to the folders a repository leaves out.
+func handleRepoFolders(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, msgMethodNotAllowed, http.StatusMethodNotAllowed)
+		return
+	}
+	var req RepoFolderRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
+		http.Error(w, msgInvalidRequestBody, http.StatusBadRequest)
+		return
+	}
+	if req.Key == "" || (!req.Reset && (strings.Trim(req.Folder, "/ ") == "" || req.Counted == nil)) {
+		http.Error(w, "a change needs Key with Folder and Counted, or Key with Reset", http.StatusBadRequest)
+		return
+	}
+
+	selectionMu.Lock()
+	defer selectionMu.Unlock()
+
+	resp, err := applyRepoFolderChange(req)
+	if err != nil {
+		writeRepoChangeError(w, err)
+		return
+	}
+	go rebuildReportsInBackground()
+
+	w.Header().Set(contentTypeHeader, applicationJSONType)
+	json.NewEncoder(w).Encode(resp)
+}
+
+// applyRepoFolderChange validates and persists one change, then republishes the page
+// data. Callers must hold selectionMu.
+func applyRepoFolderChange(req RepoFolderRequest) (*RepoFolderResponse, error) {
+	spec, branch, err := utils.FindRepository(resultsBaseDir, req.Key)
+	if err != nil {
+		return nil, errRepoLanguageNotFound{err.Error()}
+	}
+	if utils.LoadDeselectionSet(resultsBaseDir).Contains(req.Key) {
+		return nil, errRepoLanguageRequest{fmt.Sprintf(
+			"%s is left out of every total — count the repository again first", branch.RepoSlug)}
+	}
+
+	current := utils.LoadLanguageExclusion(resultsBaseDir)
+	cuts := current.FolderCuts()
+	cut := utils.FolderCut{}
+	if !req.Reset {
+		files, err := utils.ReadRepoFiles(spec.ByFilePath(resultsBaseDir, branch))
+		if err != nil {
+			return nil, fmt.Errorf("cannot read the repository's files: %w", err)
+		}
+		folders, err := changeFolders(cuts[req.Key], req)
+		if err != nil {
+			return nil, err
+		}
+		if cut, err = utils.NewFolderCut(files, folders); err != nil {
+			return nil, err
+		}
+
+		// Leaving out everything that counts is what deselecting is for, as with a
+		// repository's last language.
+		scoped := current.ForRepo(req.Key)
+		counted := 0
+		for _, file := range files {
+			if !scoped.Excludes(file.Language) {
+				counted += file.CodeLines
+			}
+		}
+		if !*req.Counted && counted > 0 && cut.CountedCodeLines(scoped) == counted {
+			if !req.Deselect {
+				return nil, errNothingLeft{NothingLeftConflict{
+					Error: fmt.Sprintf("nothing else counts in %s — deselect the repository instead", branch.RepoSlug),
+					Key:   req.Key, Repository: branch.RepoSlug, Folder: req.Folder,
+				}}
+			}
+			// The folder is not saved: the repository's checkbox brings it back as it was.
+			if _, err := applyDeselection(deselectionKeysWith(req.Key, true)); err != nil {
+				return nil, err
+			}
+			return repoFolderState(req.Key, cuts[req.Key].Folders), nil
+		}
+	}
+
+	cuts[req.Key] = cut
+	updated := current.WithFolderCuts(cuts)
+	if err := utils.SaveFolderCuts(resultsBaseDir, updated); err != nil {
+		return nil, fmt.Errorf("cannot save folder selection: %w", err)
+	}
+	if !selectionActive(utils.LoadDeselectedRepos(resultsBaseDir), updated) {
+		if err := clearCustomizedReportsLocked(); err != nil {
+			return nil, err
+		}
+	}
+	pd, err := loadApplicationData()
+	if err != nil {
+		return nil, fmt.Errorf("cannot reload results: %w", err)
+	}
+	publish(pd)
+	return repoFolderState(req.Key, cut.Folders), nil
+}
+
+// changeFolders returns the folders a repository leaves out after one change.
+func changeFolders(cut utils.FolderCut, req RepoFolderRequest) ([]string, error) {
+	folder := strings.Trim(req.Folder, "/")
+	if !*req.Counted {
+		return append(append([]string(nil), cut.Folders...), folder), nil
+	}
+	kept := make([]string, 0, len(cut.Folders))
+	for _, f := range cut.Folders {
+		if f != folder {
+			kept = append(kept, f)
+		}
+	}
+	if (utils.FolderCut{Folders: kept}).Holds(folder) {
+		return nil, errRepoLanguageRequest{fmt.Sprintf(
+			"%s is inside a folder that is left out — count that folder again first", folder)}
+	}
+	return kept, nil
+}
+
+// repoFolderState describes a repository from the page just published.
+func repoFolderState(key string, folders []string) *RepoFolderResponse {
+	if folders == nil {
+		folders = []string{}
+	}
+	pd := snapshot()
+	resp := &RepoFolderResponse{Key: key, Folders: folders, TotalLinesOfCode: pd.GlobalReport.TotalLinesOfCode}
+	for _, row := range pd.TableRows {
+		if row.Key == key {
+			resp.CodeLines = row.CodeLines
+			resp.Deselected = row.Deselected
+		}
+	}
+	return resp
 }
 
 // applyRepoLanguageChange validates and persists one change, then republishes the page
@@ -1988,7 +2354,7 @@ func applyRepoLanguageChange(req RepoLanguageRequest) (*RepoLanguageResponse, er
 		}
 		if counted == 0 && !isDeselected {
 			if !req.Deselect {
-				return nil, errLastLanguage{LastLanguageConflict{
+				return nil, errNothingLeft{NothingLeftConflict{
 					Error: fmt.Sprintf("%s is the last counted language of %s — deselect the repository instead",
 						lang, repo.Repository),
 					Key: req.Key, Repository: repo.Repository, Language: lang,
@@ -2065,15 +2431,17 @@ func applyRepoLanguageChange(req RepoLanguageRequest) (*RepoLanguageResponse, er
 	return resp, nil
 }
 
-// clearExclusionsOfEmptyReselected clears the own exclusions of every repository that is
-// deselected now, is not in stillDeselected, and would count nothing once selected again.
+// clearExclusionsOfEmptyReselected clears the own exclusions - languages and folders - of
+// every repository that is deselected now, is not in stillDeselected, and would count nothing once selected again.
 func clearExclusionsOfEmptyReselected(all []RepositoryData, stillDeselected map[string]bool) error {
 	previously := utils.LoadDeselectionSet(resultsBaseDir)
 	excluded := utils.LoadLanguageExclusion(resultsBaseDir)
 	byRepo := excluded.RepoExclusions()
+	folders := excluded.FolderCuts()
 	changed := false
 	for _, repo := range all {
-		if !previously.Contains(repo.Key) || stillDeselected[repo.Key] || len(byRepo[repo.Key]) == 0 {
+		if !previously.Contains(repo.Key) || stillDeselected[repo.Key] ||
+			(len(byRepo[repo.Key]) == 0 && len(folders[repo.Key].Folders) == 0) {
 			continue
 		}
 		scoped := excluded.ForRepo(repo.Key)
@@ -2086,14 +2454,19 @@ func clearExclusionsOfEmptyReselected(all []RepositoryData, stillDeselected map[
 		}
 		if !countsSomething {
 			delete(byRepo, repo.Key)
+			delete(folders, repo.Key)
 			changed = true
 		}
 	}
 	if !changed {
 		return nil
 	}
-	if err := utils.SaveRepoLanguageExclusions(resultsBaseDir, excluded.WithRepoExclusions(byRepo)); err != nil {
+	updated := excluded.WithRepoExclusions(byRepo).WithFolderCuts(folders)
+	if err := utils.SaveRepoLanguageExclusions(resultsBaseDir, updated); err != nil {
 		return fmt.Errorf("cannot save repository language selection: %w", err)
+	}
+	if err := utils.SaveFolderCuts(resultsBaseDir, updated); err != nil {
+		return fmt.Errorf("cannot save folder selection: %w", err)
 	}
 	return nil
 }
@@ -2314,14 +2687,8 @@ func variantsToBuild() []reportVariant {
 func setupHTTPHandlers(pageData PageData) {
 	publish(pageData)
 
-	// Load HTML template. The "add" helper renders 1-based row numbers in the
-	// skipped-repositories table (Go templates have no built-in increment).
-	tmpl := template.Must(template.New("index").Funcs(template.FuncMap{
-		"add": func(a, b int) int { return a + b },
-	}).Parse(htmlTemplate))
-
 	http.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		err := tmpl.Execute(w, snapshot())
+		err := pageTemplates.ExecuteTemplate(w, "results.html", snapshot())
 		if err != nil {
 			http.Error(w, "❌ Error executing HTML template", http.StatusInternalServerError)
 			return
@@ -2331,6 +2698,7 @@ func setupHTTPHandlers(pageData PageData) {
 	http.HandleFunc("/api/deselected", handleDeselected)
 	http.HandleFunc("/api/excluded-languages", handleExcludedLanguages)
 	http.HandleFunc("/api/repo-languages", handleRepoLanguages)
+	http.HandleFunc("/api/repo-folders", handleRepoFolders)
 	http.HandleFunc("/api/reset-selection", handleResetSelection)
 
 	http.HandleFunc("/download", func(w http.ResponseWriter, r *http.Request) {
@@ -2407,8 +2775,7 @@ func setupHTTPHandlers(pageData PageData) {
 		}
 
 		// Execute repository detail template
-		tmplRepo := template.Must(template.New("repository").Parse(repositoryDetailTemplate))
-		err = tmplRepo.Execute(w, repoData)
+		err = pageTemplates.ExecuteTemplate(w, "repository.html", repoData)
 		if err != nil {
 			http.Error(w, "Error executing repository template", http.StatusInternalServerError)
 			return
@@ -2493,1775 +2860,3 @@ func main() {
 	setupHTTPHandlers(pageData)
 	handleServerStartup()
 }
-
-// HTML template
-const htmlTemplate = `
-<!DOCTYPE html>
-<html lang="en-US" dir="ltr">
-  <head>
-    <meta charset="utf-8">
-    <meta http-equiv="X-UA-Compatible" content="IE=edge">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Result Go LOC</title>
-    <link rel="icon" type="image/svg+xml" href="/dist/img/favicon.svg">
-    <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@200;300;400;500;600;700&amp;display=swap" rel="stylesheet">
-    <link href="/dist/css/theme.min.css" rel="stylesheet" type="text/css" />
-    <link href="/dist/vendors/fontawesome/css/all.min.css" rel="stylesheet" type="text/css" />
-    <style>
-        .chart-container {
-            flex: 1;
-        }
-        .percentage-container {
-            flex: 1;
-            padding-left: 20px;
-        }
-            .modal {
-            display: none; 
-            position: fixed; 
-            z-index: 1; 
-            left: 0;
-            top: 0;
-            width: 100%; 
-            height: 100%; 
-            overflow: auto; 
-            background-color: rgb(0,0,0);
-            background-color: rgba(0,0,0,0.4);
-            padding-top: 60px;
-        }
-        .modal-content {
-            background-color: #fefefe;
-            margin: 5% auto; 
-            padding: 20px;
-            border: 1px solid #888;
-            width: 80%; 
-        }
-            .close {
-            color: #aaa;
-            float: right;
-            font-size: 28px;
-            font-weight: bold;
-        }
-        .close:hover,
-        .close:focus {
-            color: black;
-            text-decoration: none;
-            cursor: pointer;
-        }
-
-
-      .css-xvw69q {
-        background-color: rgb(255, 255, 255);
-        border: 1px solid rgb(225, 230, 243);
-        padding: 1.5rem;
-        border-radius: 0.25rem;
-      }
-      
-      html {
-        scroll-behavior: smooth;
-      }
-      
-      .navbar {
-        background: rgba(253, 106, 133, 0.15) !important;
-        backdrop-filter: blur(10px);
-        box-shadow: 0 1px 3px rgba(0,0,0,0.1);
-        border-bottom: 1px solid rgba(253, 106, 133, 0.2);
-        padding: 0.25rem 0 !important;
-        min-height: 3rem !important;
-      }
-      
-      .navbar-brand {
-        padding: 0.25rem 0 !important;
-      }
-      
-      .navbar-brand img {
-        height: 2rem !important;
-        filter: brightness(1.1);
-      }
-      
-      .navbar-nav {
-        padding: 0.25rem 0 !important;
-      }
-      
-      .navbar-nav .nav-link {
-        font-weight: 500;
-        color: rgba(255,255,255,0.9) !important;
-        transition: all 0.3s ease;
-        padding: 0.25rem 1rem !important;
-        font-size: 0.9rem;
-      }
-      
-      .navbar-nav .nav-link:hover {
-        color: #fd6a85 !important;
-        background-color: rgba(253, 106, 133, 0.1);
-        border-radius: 4px;
-      }
-      
-      .repo-link {
-        color: #007bff;
-        text-decoration: none;
-        font-weight: 500;
-        transition: all 0.3s ease;
-      }
-      
-      .repo-link:hover {
-        color: #fd6a85;
-        text-decoration: underline;
-      }
-       .sw-flex {
-        display: flex !important;
-      }
-      .sw-items-baseline {
-       align-items: baseline !important;
-      }
-      .sw-mt-4 {
-        margin-top: 1rem !important;
-      }
-        .rule-desc, .markdown {
-          line-height: 1.5;
-      }
-      
-      /* Sortable table styles */
-      .sortable {
-          cursor: pointer;
-          user-select: none;
-          transition: background-color 0.2s;
-      }
-      
-      .sortable:hover {
-          background-color: rgba(52, 144, 220, 0.3) !important;
-      }
-      
-      .sort-icon {
-          float: right;
-          margin-left: 0.5rem;
-          opacity: 0.7;
-          transition: opacity 0.2s;
-      }
-      
-      .sortable:hover .sort-icon {
-          opacity: 1;
-      }
-      
-      .sortable.sorted .sort-icon {
-          opacity: 1;
-          color: #ffd700;
-      }
-      
-      /* Make repository table full width */
-      .repository-table-container .card-body {
-          padding: 0;
-      }
-
-      .repository-table-container .table-responsive {
-          margin: 0;
-      }
-
-      .repository-table-container .table {
-          margin-top: 0;
-          margin-bottom: 0;
-      }
-      /* Language bar chart */
-      .lang-bar-row { margin-bottom: 0.6rem; }
-      .lang-bar-header { display:flex; justify-content:space-between; align-items:center; margin-bottom:3px; gap:4px; }
-      .lang-bar-name { font-weight:600; font-size:0.85rem; max-width:56%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-      .lang-bar-meta { font-size:0.75rem; opacity:0.85; white-space:nowrap; text-align:right; }
-      .lang-bar-track { background:rgba(255,255,255,.18); border-radius:3px; height:5px; overflow:hidden; }
-      .lang-bar-fill { background:rgba(255,255,255,.85); border-radius:3px; height:5px; transition:width .4s ease; }
-      .lang-bar-title { display:flex; align-items:center; gap:0.45rem; min-width:0; max-width:62%; }
-      .lang-bar-title .lang-bar-name { max-width:none; }
-      /* Bootstrap floats a switch into padding it reserves on the left (margin-left:-2.5em);
-         dropping both keeps the switch inside the card, flush with the bars and summary. */
-      .lang-switch.form-check { display:flex; align-items:center; flex-shrink:0; margin:0; padding-left:0; min-height:0; line-height:1; }
-      .lang-switch .form-check-input { float:none; margin:0; cursor:pointer; background-color:rgba(255,255,255,.25); border-color:rgba(255,255,255,.7); }
-      .lang-switch .form-check-input:checked { background-color:#fff; border-color:#fff;
-        background-image:url("data:image/svg+xml,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='-4 -4 8 8'%3e%3ccircle r='3' fill='%230073ba'/%3e%3c/svg%3e"); }
-      .lang-switch .form-check-input:focus { box-shadow:0 0 0 .2rem rgba(255,255,255,.35); }
-      .lang-switch .form-check-input:disabled { cursor:progress; opacity:.6; }
-      .lang-bar-row.lang-excluded .lang-bar-name { opacity:.6; text-decoration:line-through; text-decoration-color:rgba(255,255,255,.55); }
-      .lang-bar-row.lang-excluded .lang-bar-meta { opacity:.6; }
-      .lang-bar-row.lang-excluded .lang-bar-fill { background:rgba(255,255,255,.35); }
-      .lang-excluded-badge { font-size:0.62rem; font-weight:600; letter-spacing:.02em; text-transform:uppercase;
-        padding:1px 5px; border-radius:3px; background:rgba(255,255,255,.18); margin-right:4px; }
-      .lang-selection-summary { font-size:0.74rem; background:rgba(0,0,0,.14); border-radius:4px; padding:0.4rem 0.55rem; margin-bottom:0.7rem; line-height:1.35; }
-      .lang-selection-summary a { color:#fff; text-decoration:underline; cursor:pointer; white-space:nowrap; }
-      .lang-selection-status { font-size:0.74rem; margin-top:0.35rem; }
-      .lang-partly-badge { font-size:0.62rem; font-weight:600; padding:1px 5px; border-radius:3px; background:rgba(0,0,0,.14); margin-right:4px; }
-      .repo-lang-chips { display:flex; flex-wrap:wrap; gap:4px; }
-      .repo-lang-chip { display:inline-flex; align-items:center; gap:4px; margin:0; padding:1px 7px 1px 4px; border:1px solid #d5dde8;
-        border-radius:999px; background:#fff; font-size:0.8rem; line-height:1.5; cursor:pointer; white-space:nowrap; }
-      .repo-lang-chip .form-check-input { float:none; margin:0; width:0.85rem; height:0.85rem; cursor:pointer; }
-      .repo-lang-chip .form-check-input:disabled { cursor:progress; }
-      .repo-lang-name { font-weight:500; }
-      .repo-lang-loc { color:#6c757d; font-size:0.85em; }
-      .repo-lang-chip.excluded { background:#f1f3f5; border-style:dashed; }
-      .repo-lang-chip.excluded .repo-lang-name { text-decoration:line-through; color:#8a939d; }
-      .repo-lang-chip.locked { cursor:not-allowed; opacity:.7; }
-      .repo-lang-chip.locked .form-check-input { cursor:not-allowed; }
-      .lang-selection-status:empty { display:none; }
-      /* Reports dropdown — sharp rectangular corners */
-      .dropdown-menu { border-radius: 4px !important; }
-    </style>
-    <script src="/dist/vendors/chartjs/chart.js"></script>
-    <script src="/dist/vendors/bootstrap/js/bootstrap.bundle.min.js"></script>
-  </head>
-  <body>
-    <main class="main" id="top">
-      <nav class="navbar navbar-expand-lg fixed-top navbar-dark" data-navbar-on-scroll="data-navbar-on-scroll">
-       <div class="container"><a class="navbar-brand" href="index.html"><img src="/dist/img/golc-logo-reversed.svg" alt="GoLC" style="height:36px;width:auto;" /></a>
-          <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbarSupportedContent" aria-controls="navbarSupportedContent" aria-expanded="false" aria-label="Toggle navigation"><i class="fa-solid fa-bars text-white fs-3"></i></button>
-          <div class="collapse navbar-collapse" id="navbarSupportedContent">
-            <ul class="navbar-nav ms-auto mt-2 mt-lg-0">
-              <li class="nav-item dropdown">
-                <a class="nav-link dropdown-toggle" href="#" id="reportsDropdown" role="button" data-bs-toggle="dropdown" aria-expanded="false">
-                  <i class="fas fa-file-pdf me-1"></i>Reports
-                </a>
-                <ul class="dropdown-menu dropdown-menu-end" aria-labelledby="reportsDropdown">
-                  {{/* Reports are generated when first requested, so a link may take a
-                       moment on its first click — the JS below shows a spinner. The
-                       full-scan entries always cover every analysed repository under
-                       SonarQube's default languages, whatever is currently selected. */}}
-                  {{if .SelectionActive}}<li><h6 class="dropdown-header">Full scan &mdash; all {{.ScannedRepositories}} repositories, default languages</h6></li>{{end}}
-                  <li><a class="dropdown-item report-link" href="/reports/global-report.pdf" download><i class="fas fa-file-pdf text-primary me-2"></i>Global Report PDF</a></li>
-                  <li><a class="dropdown-item report-link" href="/reports/repository-summary.csv" download><i class="fas fa-file-csv me-2" style="color:#e67e22;"></i>Repository Summary CSV</a></li>
-                  {{if .SelectionActive}}
-                  <li><hr class="dropdown-divider"></li>
-                  <li><h6 class="dropdown-header">Current selection &mdash; {{.SelectionLabel}}</h6></li>
-                  <li><a class="dropdown-item report-link" href="/reports/global-report-customized.pdf" download><i class="fas fa-file-pdf text-primary me-2"></i>Global Report PDF <span class="badge bg-secondary ms-1" style="font-size:0.65em;">customized</span></a></li>
-                  <li><a class="dropdown-item report-link" href="/reports/repository-summary-customized.csv" download><i class="fas fa-file-csv me-2" style="color:#e67e22;"></i>Repository Summary CSV <span class="badge bg-secondary ms-1" style="font-size:0.65em;">customized</span></a></li>
-                  {{end}}
-                  <li><hr class="dropdown-divider"></li>
-                  <li><a class="dropdown-item" href="/download"><i class="fas fa-file-archive me-2"></i>Download All ZIP</a></li>
-                </ul>
-              </li>
-              <li class="nav-item"><a class="nav-link" aria-current="page" title="API REF" href="#" id="apiButton">API</a></li>
-            </ul>
-          </div>
-        </div>
-      </nav>
-      <div class="bg-dark"><img class="img-fluid position-absolute end-0" src="dist/img/bg.png" alt="" />
-      <section>
-        <div class="container">
-          <div class="row align-items-start py-lg-8 py-6" style="margin-top: -5%">
-            <!-- The title spans the row so both cards below start at the same height;
-                 with it inside the left column, the right column was centred against the
-                 title, card and chart together and its card sat lower. -->
-            <div class="col-12 text-center text-lg-start">
-              <h1 class="text-white fs-5 fs-xl-6">Results</h1>
-            </div>
-            <div class="col-lg-6 text-center text-lg-start">
-                <div class="card text-white bg-primary mb-4" style="max-width: 24rem;">
-                  <h5 class="card-header text-white" style="padding: 1rem 1rem;"> <i class="fas fa-chart-line"></i> Organization: {{.GlobalReport.Organization}}
-                    {{if eq .GlobalReport.DevOpsPlatform "bitbucket_dc"}}
-                        <i class="fab fa-bitbucket"></i>
-                    {{else if eq .GlobalReport.DevOpsPlatform "bitbucket"}}
-                        <i class="fab fa-bitbucket"></i>
-                    {{else if eq .GlobalReport.DevOpsPlatform "github"}}
-                        <i class="fab fa-github"></i>
-                    {{else if eq .GlobalReport.DevOpsPlatform "gitlab"}}
-                        <i class="fab fa-gitlab"></i>
-                    {{else if eq .GlobalReport.DevOpsPlatform "azure"}}
-                        <i class="fab fa-microsoft"></i>
-                    {{else}}
-                        <i class="fas fa-folder"></i>
-                    {{end}}
-                  </h5>
-                  <div class="card-body" style="padding: 1rem 1rem;">
-                    <p class="card-text"><i class="fas fa-code-branch"></i> Total lines of code : {{.GlobalReport.TotalLinesOfCode}}</p>
-                    <p class="card-text"><i class="fas fa-folder"></i> Largest Repository : {{.GlobalReport.LargestRepository}}</p>
-                    <p class="card-text"><i class="fas fa-code-branch"></i> Lines of code in largest Repository : {{.GlobalReport.LinesOfCodeLargestRepo}}</p>
-                    <p class="card-text"><i class="fas fa-code-branch"></i> Number of Repositories analyzed : {{.GlobalReport.NumberRepos}}</p>
-                    <p class="card-text small"><i class="fas fa-info-circle"></i> {{.NoteLOCExcluded}}</p>
-                  </div>
-                </div>
-                <div class="chart-container">
-                  <canvas id="camembertChart" width="400" height="400"></canvas>
-                </div>
-            </div>
-            <div class="col-lg-6 mt-3 mt-lg-0">
-              <!-- The card and the button share one block as wide as the card, so the
-                   button centres under the card rather than across the whole column. -->
-              <div style="max-width: 21rem;">
-              <div class="card text-white bg-primary mb-4">
-                <h5 class="card-header text-white" style="padding: 0.75rem 1rem;">
-                  <i class="fas fa-code"></i> Languages
-                  <small class="text-white-50" style="font-size:0.7rem;display:block;font-weight:400;margin-top:2px;">sorted by lines of code &darr; · switch a language off to leave it out of every total</small>
-                </h5>
-                <div class="card-body text-white" style="padding: 0.75rem 1rem; max-height:440px; overflow-y:auto;">
-                    <!-- Language exclusion: every switch is applied as soon as it is flipped,
-                         and a new scan always starts again from SonarQube's defaults. -->
-                    <div class="lang-selection-summary" id="langSelectionSummary">
-                      {{if .ExcludedLanguages}}
-                        <i class="fas fa-filter"></i> Excluded from total:
-                        <strong>{{range $i, $l := .ExcludedLanguages}}{{if $i}}, {{end}}{{$l}}{{end}}</strong>
-                        · {{.ExcludedLanguagesCodeLines}} LOC
-                      {{else}}
-                        <i class="fas fa-check-circle"></i> Every language is counted in the total.
-                      {{end}}
-                      {{if not .ExcludedLanguagesIsDefault}}
-                        · <a id="btnResetLanguages" role="button" title="Exclude {{range $i, $l := .DefaultExcludedLanguages}}{{if $i}} and {{end}}{{$l}}{{end}} again, as SonarQube does with default settings">Reset to SonarQube defaults</a>
-                      {{end}}
-                      {{if .ReposWithOwnExclusions}}
-                        <div style="margin-top:0.25rem;">
-                          <i class="fas fa-code-branch"></i> {{.ReposWithOwnExclusions}} {{if eq .ReposWithOwnExclusions 1}}repository excludes languages of its own{{else}}repositories exclude languages of their own{{end}} · {{.RepoExcludedCodeLines}} LOC
-                          · <a id="btnResetRepoLanguages" role="button" title="Count every language again in every repository, apart from those excluded for all of them">Reset them</a>
-                        </div>
-                      {{end}}
-                      <div class="lang-selection-status" id="langSelectionStatus" role="status" aria-live="polite"></div>
-                    </div>
-                    {{range .Languages}}
-                    <div class="lang-bar-row{{if .Excluded}} lang-excluded{{end}}">
-                      <div class="lang-bar-header">
-                        <span class="lang-bar-title">
-                          <span class="form-check form-switch lang-switch"
-                                title="{{if eq .Language "JSON" "YAML"}}SonarQube counts plain {{.Language}} files only when its generic {{.Language}} analyzer is active: off by default on SonarQube Server, and behind a feature flag on SonarQube Cloud. {{end}}{{if .Excluded}}Switch on to count {{.Language}} in the total.{{else}}Switch off to leave {{.Language}} out of the total.{{end}}">
-                            <input class="form-check-input lang-toggle" type="checkbox" role="switch"
-                                   value="{{.Language}}" aria-label="Count {{.Language}} in the total"{{if not .Excluded}} checked{{end}}>
-                          </span>
-                          <span class="lang-bar-name" title="{{.Language}}">{{.Language}}</span>
-                        </span>
-                        <span class="lang-bar-meta"{{if .OnlyDeselected}} title="Found only in deselected repositories, so it adds nothing to the current total"{{else if .PartlyExcluded}} title="{{.CountedLinesF}} of {{.CodeLinesF}} scanned lines count: {{.ExcludedInRepos}} {{if eq .ExcludedInRepos 1}}repository excludes {{.Language}} of its own{{else}}repositories exclude {{.Language}} of their own{{end}}"{{end}}>{{if .Excluded}}<span class="lang-excluded-badge">excluded</span>{{else if not .OnlyDeselected}}{{if .PartlyExcluded}}<span class="lang-partly-badge">excl. in {{.ExcludedInRepos}}</span>{{end}}{{printf "%.1f" .Percentage}}% · {{end}}{{if .OnlyDeselected}}only in deselected repositories{{else if .Excluded}}{{.CodeLinesF}} LOC{{else}}{{.CountedLinesF}} LOC{{end}}</span>
-                      </div>
-                      <div class="lang-bar-track">
-                        <div class="lang-bar-fill" style="width:{{printf "%.1f" .RelativePct}}%;"></div>
-                      </div>
-                    </div>
-                    {{end}}
-                </div>
-              </div>
-              <div class="text-center mt-3">
-                <a href="#repository-section" class="btn btn-outline-light btn-lg px-4 text-nowrap">
-                  <i class="fas fa-table"></i> View Repository Details
-                </a>
-              </div>
-              </div>
-            </div>
-          </div>
-        </div>
-      </section>
-      
-      <!-- Repository Details Table Section -->
-      <section id="repository-section" style="background-color: #f8f9fa; padding: 3rem 0; margin-top: 2rem;">
-        <div class="container">
-          <div class="row">
-            <div class="col-12">
-              <h2 class="text-center mb-4" style="color: #333;">
-                <i class="fas fa-table"></i> Repository Analysis Details
-              </h2>
-              <div class="card shadow-lg repository-table-container">
-                <h5 class="card-header bg-primary text-white">
-                  <i class="fas fa-code-branch"></i> Lines of Code by Repository ({{len .Repositories}} repositories counted{{if .DeselectedCount}}, {{.DeselectedCount}} deselected{{end}})
-                </h5>
-                <div class="card-body">
-
-                  <!-- Deselection controls: uncheck a repository to remove it from every
-                       total on this page and from the generated reports. A checkbox applies
-                       as soon as it changes, like the language switches. -->
-                  <div id="selectionBar" class="d-flex flex-wrap align-items-center gap-2 mb-3 p-2 rounded" style="background-color:#eef2f7;">
-                    <span class="fw-bold" style="color:#333;"><i class="fas fa-filter"></i> Selection</span>
-                    <span id="selectionSummary" class="text-muted small"></span>
-                    <div class="ms-auto d-flex flex-wrap gap-2">
-                      <button type="button" id="btnResetSelection" class="btn btn-sm btn-outline-danger"{{if not .SelectionActive}} disabled{{end}}
-                              title="Select every repository, count every language in each, and return the Languages card to SonarQube's defaults">
-                        Reset to full scan
-                      </button>
-                    </div>
-                  </div>
-                  <div id="selectionStatus" class="alert d-none py-2 small" role="status"></div>
-                  {{if .DeselectedCount}}
-                  <div class="alert alert-secondary py-2 small" role="note">
-                    <i class="fas fa-info-circle"></i>
-                    <strong>{{.DeselectedCount}}</strong> repositories ({{.DeselectedCodeLines}} code lines) are excluded from every
-                    total on this page and in the PDF/CSV reports. Total across all analyzed
-                    repositories was <strong>{{.RawTotalLinesOfCode}}</strong>.
-                  </div>
-                  {{end}}
-
-                  <div class="table-responsive">
-                    <table class="table table-striped table-hover">
-                      <thead class="table-dark">
-                        <tr>
-                          <th scope="col" style="width:2.5rem;">
-                            <input type="checkbox" id="selectAllCheckbox" class="form-check-input" checked
-                                   title="Select or deselect every repository, on every page" aria-label="Select all repositories, on every page">
-                          </th>
-                          <th scope="col">#</th>
-                          <th scope="col" class="sortable" data-column="repository">
-                            Repository <i class="fas fa-sort sort-icon"></i>
-                          </th>
-                          <th scope="col" class="sortable" data-column="branch">
-                            Branch <i class="fas fa-sort sort-icon"></i>
-                          </th>
-                          <th scope="col" class="sortable" data-column="language"
-                              title="The {{.TopLanguagesShown}} largest languages by code lines. Switch one off to leave it out of that repository's Code Lines; languages excluded for every repository are switched in the Languages card.">
-                            Top Languages <i class="fas fa-sort sort-icon"></i>
-                          </th>
-                          <th scope="col" class="sortable" data-column="codelines">
-                            Code Lines <i class="fas fa-sort-down sort-icon"></i>
-                          </th>
-                          <th scope="col" class="sortable" data-column="blanklines">
-                            Blank Lines <i class="fas fa-sort sort-icon"></i>
-                          </th>
-                          <th scope="col" class="sortable" data-column="comments">
-                            Comments <i class="fas fa-sort sort-icon"></i>
-                          </th>
-                          <th scope="col" class="sortable" data-column="lines">
-                            Lines <i class="fas fa-sort sort-icon"></i>
-                          </th>
-                        </tr>
-                      </thead>
-                      <tbody id="repositoryTableBody">
-                        {{$platform := .Platform}}
-                        {{/* One loop over TableRows, not counted-then-deselected: a
-                             deselected repository keeps its ranked position so its size
-                             relative to the others stays visible and the row stays where
-                             the user left it. */}}
-                        {{range .TableRows}}
-                        <tr {{if .Deselected}}class="deselected-row" style="opacity:0.55;" {{end}}data-key="{{.Key}}" data-repository="{{if eq $platform "gitlab"}}{{.Org}}/{{end}}{{.Repository}}" data-branch="{{.Branch}}" data-language="{{.PrimaryLanguage}}" data-lines="{{.Lines}}" data-blanklines="{{.BlankLines}}" data-comments="{{.Comments}}" data-codelines="{{.CodeLines}}">
-                          <td><input type="checkbox" class="form-check-input repo-select" {{if not .Deselected}}checked {{end}}value="{{.Key}}" aria-label="Count {{.Repository}} in the totals"></td>
-                          <td class="row-num">{{if .Deselected}}&mdash;{{else}}{{.Number}}{{end}}</td>
-                          <td>
-                            <a href="/repository/{{.Repository}}/{{.Branch}}" class="repo-link">{{if and (eq $platform "gitlab") .Org}}<span class="text-muted" style="font-size:0.85em;">{{.Org}}&thinsp;/&thinsp;</span>{{end}}{{.Repository}}</a>
-                            {{if .Deselected}}<span class="badge bg-secondary ms-1" style="font-size:0.65em;">deselected</span>{{end}}
-                          </td>
-                          <td>{{.Branch}}</td>
-                          <td class="top-languages">{{template "languageChips" .}}</td>
-                          <td><strong>{{.CodeLinesF}}</strong></td>
-                          <td>{{.BlankLinesF}}</td>
-                          <td>{{.CommentsF}}</td>
-                          <td>{{.LinesF}}</td>
-                        </tr>
-                        {{end}}
-                      </tbody>
-                      <tfoot class="table-secondary">
-                        <tr id="totalsRow">
-                          <td></td>
-                          <td><strong>Total</strong></td>
-                          <td colspan="3"><strong id="totalRepoCount">{{len .Repositories}} repositories</strong></td>
-                          <td id="totalCodeLines"><strong>-</strong></td>
-                          <td id="totalBlankLines"><strong>-</strong></td>
-                          <td id="totalComments"><strong>-</strong></td>
-                          <td id="totalLines"><strong>-</strong></td>
-                        </tr>
-                      </tfoot>
-                    </table>
-                    <!-- Pagination: every repository stays in the table, so sorting, the
-                         totals row and the selection keep covering all of them; only 50
-                         rows are shown at a time. -->
-                    <nav id="repoPager" class="d-flex flex-wrap align-items-center justify-content-between gap-2 mt-3" aria-label="Repository pages" hidden>
-                      <span id="repoPagerInfo" class="text-muted small"></span>
-                      <ul class="pagination pagination-sm mb-0" id="repoPagerList"></ul>
-                    </nav>
-                    <div id="repoLangStatus" class="small mt-2" role="status" aria-live="polite"></div>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {{if .ScanSummary}}
-      <!-- Scan Summary Section -->
-      <section id="scan-summary-section" style="background-color: #f8f9fa; padding: 2rem 0 1rem 0;">
-        <div class="container">
-          <div class="row">
-            <div class="col-12">
-              <div class="card shadow-lg">
-                <h5 class="card-header text-white" style="background-color:#0073ba;">
-                  <i class="fas fa-clipboard-list"></i> Scan Summary
-                </h5>
-                <div class="card-body">
-                  <p class="text-muted mb-3" style="font-size:0.9rem;">
-                    Repository breakdown for this run. <strong>Scanned</strong> is the total discovered; it splits into <strong>Analyzed</strong> plus the repositories filtered out (<strong>Archived</strong>/disabled, <strong>Empty</strong>, <strong>Excluded</strong>) and those that could not be completed (<strong>Skipped</strong>).{{if .ScanSummary.Deselected}} <strong>Deselected</strong> counts repositories that were analyzed but removed from the totals by selection — they are part of <strong>Analyzed</strong>, not a separate slice of <strong>Scanned</strong>.{{end}}
-                  </p>
-                  <div class="row text-center">
-                    <div class="col">
-                      <div class="h3 mb-0">{{.ScanSummary.Scanned}}</div>
-                      <div class="text-muted small">Scanned</div>
-                    </div>
-                    <div class="col">
-                      <div class="h3 mb-0 text-success">{{.ScanSummary.Analyzed}}</div>
-                      <div class="text-muted small">Analyzed</div>
-                    </div>
-                    <div class="col">
-                      <div class="h3 mb-0">{{.ScanSummary.Archived}}</div>
-                      <div class="text-muted small">Archived</div>
-                    </div>
-                    <div class="col">
-                      <div class="h3 mb-0">{{.ScanSummary.Empty}}</div>
-                      <div class="text-muted small">Empty</div>
-                    </div>
-                    <div class="col">
-                      <div class="h3 mb-0">{{.ScanSummary.Excluded}}</div>
-                      <div class="text-muted small">Excluded</div>
-                    </div>
-                    <div class="col">
-                      <div class="h3 mb-0" style="color:#d68910;">{{.ScanSummary.Skipped}}</div>
-                      <div class="text-muted small">Skipped</div>
-                    </div>
-                    {{if .ScanSummary.Deselected}}
-                    <div class="col">
-                      <div class="h3 mb-0" style="color:#485468;">{{.ScanSummary.Deselected}}</div>
-                      <div class="text-muted small">Deselected</div>
-                    </div>
-                    {{end}}
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-      </section>
-      {{end}}
-
-      {{if .SkippedRepos}}
-      <!-- Skipped Repositories Section -->
-      <section id="skipped-section" style="background-color: #f8f9fa; padding: 0 0 3rem 0;">
-        <div class="container">
-          <div class="row">
-            <div class="col-12">
-              <div class="card shadow-lg">
-                <h5 class="card-header text-white" style="background-color:#d68910;">
-                  <i class="fas fa-exclamation-triangle"></i> Skipped Repositories ({{len .SkippedRepos}})
-                </h5>
-                <div class="card-body">
-                  <p class="text-muted mb-3" style="font-size:0.9rem;">
-                    These repositories were targeted but could not be analyzed (clone timeout, clone failure, or analysis error) and are <strong>not</strong> included in the totals above. Review the reason, then retry, raise the clone timeout, or add them to the exclusion list.
-                  </p>
-                  <div class="table-responsive">
-                    <table class="table table-striped table-hover">
-                      <thead class="table-dark">
-                        <tr>
-                          <th scope="col">#</th>
-                          <th scope="col">Repository</th>
-                          <th scope="col">Branch</th>
-                          <th scope="col">Reason</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {{range $i, $r := .SkippedRepos}}
-                        <tr>
-                          <td>{{add $i 1}}</td>
-                          <td>{{if $r.ProjectKey}}<span class="text-muted" style="font-size:0.85em;">{{$r.ProjectKey}}&thinsp;/&thinsp;</span>{{end}}{{$r.RepoSlug}}</td>
-                          <td>{{$r.Branch}}</td>
-                          <td><code style="color:#b9770e;">{{$r.Reason}}</code></td>
-                        </tr>
-                        {{end}}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-      </section>
-      {{end}}
-    </main>
-
-     <!-- Modal -->
-
-      <!-- Modal -->
-    <div id="apiModal" class="modal modal-lg" >
-     <div class="modal-dialog modal-dialog-centered modal-lg">
-      <div class="modal-content">
-        <span class="close"><i class="fa fa-times-circle"></i></span>
-           <div class="css-xvw69q e1wpxmm14">
-                 <header class="sw-flex sw-items-baseline">
-                    <h3><i class="fa fa-info-circle"></i> API Information</h3>
-                 </header>
-                 <div class="sw-mt-4 markdown"><i class="fa fa-link"></i> <strong>GET</strong> /api/languages</div>
-                 <div class="sw-mt-4 markdown">return a list of language with number of line of code</div>
-                 <div class="accordion" id="accordion1">
-                    <div class="accordion-item">
-                      <h2 class="accordion-header" id="headingOne">
-                        <button class="accordion-button" type="button" data-bs-toggle="collapse" data-bs-target="#collapseOne" aria-expanded="false" aria-controls="collapseOne">
-                          <strong>Response Example<strong>
-                        </button>
-                      </h2>
-                    <div id="collapseOne" class="accordion-collapse collapse" aria-labelledby="headingOne" data-bs-parent="#accordion1">
-                        <div class="accordion-body">
-                        <pre><code>
-                          {  
-                            "Language":"C#",
-                            "CodeLines":17826,
-                            "Percentage":0,
-                            "CodeLinesF":""
-                          }
-                        </code></pre>
-                        </div>
-                    </div>
-                  </div>
-                   <div class="sw-mt-4 markdown"><i class="fa fa-link"></i> <strong>GET</strong> /api/global-info</div>
-                   <div class="sw-mt-4 markdown">Returns the global information for the analysis.</div>
-                   
-                   <div class="sw-mt-4 markdown"><i class="fa fa-link"></i> <strong>GET</strong> /api/repositories</div>
-                   <div class="sw-mt-4 markdown">Returns detailed repository metrics including lines of code per repository.</div>
-
-                    <div class="accordion" id="accordion2">
-                    <div class="accordion-item">
-                      <h2 class="accordion-header" id="headingOne2">
-                        <button class="accordion-button" type="button" data-bs-toggle="collapse" data-bs-target="#collapseTwo" aria-expanded="false" aria-controls="collapseTwo">
-                          <strong>Response Example<strong>
-                        </button>
-                      </h2>
-                    <div id="collapseTwo" class="accordion-collapse collapse" aria-labelledby="headingOne" data-bs-parent="#accordion2">
-                        <div class="accordion-body">
-                        <pre><code>
-                          {  
-                            "Organization":	"SonarSource-Demos"
-                            "TotalLinesOfCode":	"7.13M"
-                            "LargestRepository":	"opencv"
-                            "LinesOfCodeLargestRepo":	"2.34M"
-                            "DevOpsPlatform":	"github"
-                            "NumberRepos":	4
-                          }
-                        </code></pre>
-                        </div>
-                    </div>
-                  </div>
-
-                   
-              </div>
-            </div>
-      </div>
-      </div>
-    </div>
-
-
-   
-    <script src="/dist/vendors/chartjs/chart.js"></script>
-    <script>
-        var ctx = document.getElementById('camembertChart').getContext('2d');
-        var camembertChart = new Chart(ctx, {
-            type: 'doughnut',
-            data: {
-                labels: [{{range .Languages}}{{if and (not .Excluded) (not .OnlyDeselected)}}"{{.Language}}",{{end}}{{end}}],
-                datasets: [{
-                    label: 'LOC ',
-                    data: [{{range .Languages}}{{if and (not .Excluded) (not .OnlyDeselected)}}{{.CountedLines}},{{end}}{{end}}],
-                    backgroundColor: [
-                        'rgba(255, 99, 132, 0.5)',
-                        'rgba(54, 162, 235, 0.5)',
-                        'rgba(255, 206, 86, 0.5)',
-                        'rgba(75, 192, 192, 0.5)',
-                        'rgba(153, 102, 255, 0.5)',
-                        'rgba(255, 159, 64, 0.5)'
-                    ],
-                    borderColor: [
-                        'rgba(255, 99, 132, 1)',
-                        'rgba(54, 162, 235, 1)',
-                        'rgba(255, 206, 86, 1)',
-                        'rgba(75, 192, 192, 1)',
-                        'rgba(153, 102, 255, 1)',
-                        'rgba(255, 159, 64, 1)'
-                    ],
-                    borderWidth: 1
-                }]
-            },
-            options: {
-                responsive: false,
-                legend: {
-                    display: false
-                },
-                plugins: {
-                    legend: {
-                        labels: {
-                            color: 'white' 
-                        }
-                    }, 
-                    tooltip: {
-                        callbacks: {
-                            label: function(context) {
-                                return context.label + ': ' + context.raw.toLocaleString() + ' LOC';
-                            }
-                        }
-                    }
-                }
-            }
-        });
-        var modal = document.getElementById("apiModal");
-        var btn = document.getElementById("apiButton");
-        var span = document.getElementsByClassName("close")[0];
-
-        btn.onclick = function() {
-            modal.style.display = "block";
-        }
-
-        span.onclick = function() {
-            modal.style.display = "none";
-        }
-
-        window.onclick = function(event) {
-            if (event.target == modal) {
-                modal.style.display = "none";
-            }
-        }
-
-        function formatNumber(num) {
-            return num.toLocaleString();
-        }
-
-        // Totals are summed from the checked rows rather than from server-rendered
-        // constants, so unchecking a repository updates them immediately — before
-        // Apply rebuilds the reports server-side.
-        function calculateRepositoryTotals() {
-            let totalLines = 0, totalBlankLines = 0, totalComments = 0, totalCodeLines = 0, counted = 0;
-
-            document.querySelectorAll('#repositoryTableBody tr').forEach(row => {
-                const box = row.querySelector('.repo-select');
-                if (!box || !box.checked) return;
-                counted++;
-                totalLines      += parseInt(row.dataset.lines) || 0;
-                totalBlankLines += parseInt(row.dataset.blanklines) || 0;
-                totalComments   += parseInt(row.dataset.comments) || 0;
-                totalCodeLines  += parseInt(row.dataset.codelines) || 0;
-            });
-
-            document.getElementById('totalLines').innerHTML = '<strong>' + formatNumber(totalLines) + '</strong>';
-            document.getElementById('totalBlankLines').innerHTML = '<strong>' + formatNumber(totalBlankLines) + '</strong>';
-            document.getElementById('totalComments').innerHTML = '<strong>' + formatNumber(totalComments) + '</strong>';
-            document.getElementById('totalCodeLines').innerHTML = '<strong>' + formatNumber(totalCodeLines) + '</strong>';
-            const repoCount = document.getElementById('totalRepoCount');
-            if (repoCount) repoCount.textContent = counted + ' repositories';
-        }
-
-        // ─── Repository deselection ──────────────────────────────────────────
-        // The set persisted server-side when the page was rendered. Comparing against
-        // it tells us whether the current checkboxes are a real change, so Apply is
-        // only enabled when there is something to apply.
-        const persistedDeselected = new Set({{.DeselectedKeys}});
-        // Whether any selection - repositories or languages - departs from the full scan,
-        // which is when Reset has something to do.
-        const selectionActive = {{.SelectionActive}};
-
-        function currentDeselectedKeys() {
-            const keys = [];
-            document.querySelectorAll('#repositoryTableBody .repo-select').forEach(box => {
-                if (!box.checked) keys.push(box.value);
-            });
-            return keys;
-        }
-
-        function sameAsPersisted(keys) {
-            if (keys.length !== persistedDeselected.size) return false;
-            return keys.every(k => persistedDeselected.has(k));
-        }
-
-        function showSelectionStatus(message, variant) {
-            const el = document.getElementById('selectionStatus');
-            el.className = 'alert alert-' + variant + ' py-2 small';
-            el.innerHTML = message;
-        }
-
-        function refreshSelectionUI() {
-            const keys = currentDeselectedKeys();
-            const total = document.querySelectorAll('#repositoryTableBody .repo-select').length;
-            const counted = total - keys.length;
-
-            document.getElementById('selectionSummary').textContent =
-                counted + ' of ' + total + ' repositories counted' +
-                (keys.length ? ' · ' + keys.length + ' deselected' : '');
-
-            document.getElementById('btnResetSelection').disabled = !selectionActive && keys.length === 0;
-
-            const box = document.getElementById('selectAllCheckbox');
-            box.checked = keys.length === 0;
-            box.indeterminate = keys.length > 0 && counted > 0;
-
-            calculateRepositoryTotals();
-        }
-
-        function setSelectionControlsDisabled(disabled) {
-            document.querySelectorAll('#repositoryTableBody .repo-select, #selectAllCheckbox').forEach(box => { box.disabled = disabled; });
-            document.getElementById('btnResetSelection').disabled = disabled || (!selectionActive && currentDeselectedKeys().length === 0);
-        }
-
-        // Every change applies at once. revert undoes the checkbox change if the server
-        // refuses it, so the boxes never show a selection that is not the saved one.
-        async function applySelection(keys, revert) {
-            const total = document.querySelectorAll('#repositoryTableBody .repo-select').length;
-            // Deselecting everything would leave a zero-LOC report with no way back from
-            // this page, so it is refused here as well as server-side.
-            if (keys.length === total) {
-                revert();
-                refreshSelectionUI();
-                showSelectionStatus('<i class="fas fa-exclamation-triangle"></i> At least one repository must remain counted.', 'warning');
-                return;
-            }
-            if (sameAsPersisted(keys)) {
-                refreshSelectionUI();
-                return;
-            }
-
-            refreshSelectionUI();
-            setSelectionControlsDisabled(true);
-            showSelectionStatus('<i class="fas fa-spinner fa-spin"></i> Recounting totals…', 'info');
-            try {
-                const res = await fetch('/api/deselected', {
-                    method: 'POST',
-                    headers: {'Content-Type': 'application/json'},
-                    body: JSON.stringify({Keys: keys})
-                });
-                if (!res.ok) throw new Error((await res.text()) || 'Could not apply the selection.');
-                // Reload so the page, the chart, the language breakdown and the download
-                // links all come from the new selection; the row order is kept.
-                reloadKeepingRows();
-            } catch (err) {
-                revert();
-                setSelectionControlsDisabled(false);
-                refreshSelectionUI();
-                showSelectionStatus('<i class="fas fa-exclamation-triangle"></i> ' +
-                    String(err.message || err).replace(/</g, '&lt;'), 'danger');
-            }
-        }
-
-        // Remembers every box's state so a refused change can be put back exactly.
-        function snapshotBoxes() {
-            const boxes = Array.from(document.querySelectorAll('#repositoryTableBody .repo-select'));
-            const states = boxes.map(box => box.checked);
-            return () => boxes.forEach((box, i) => { box.checked = states[i]; });
-        }
-
-        document.querySelectorAll('#repositoryTableBody .repo-select').forEach(box => {
-            box.addEventListener('change', function() {
-                applySelection(currentDeselectedKeys(), () => { box.checked = !box.checked; });
-            });
-        });
-
-        document.getElementById('selectAllCheckbox').addEventListener('change', function() {
-            const revert = snapshotBoxes();
-            const checked = this.checked;
-            document.querySelectorAll('#repositoryTableBody .repo-select').forEach(box => { box.checked = checked; });
-            applySelection(currentDeselectedKeys(), revert);
-        });
-
-        // Reset returns every selection to the full scan - repositories, each repository's
-        // own languages and the Languages card - in one request.
-        document.getElementById('btnResetSelection').addEventListener('click', async function() {
-            setSelectionControlsDisabled(true);
-            showSelectionStatus('<i class="fas fa-spinner fa-spin"></i> Resetting to the full scan…', 'info');
-            try {
-                const res = await fetch('/api/reset-selection', {method: 'POST'});
-                if (!res.ok) throw new Error((await res.text()) || res.statusText);
-                reloadKeepingRows();
-            } catch (err) {
-                setSelectionControlsDisabled(false);
-                showSelectionStatus('<i class="fas fa-exclamation-triangle"></i> ' +
-                    String(err.message || err).replace(/</g, '&lt;'), 'danger');
-            }
-        });
-
-        refreshSelectionUI();
-
-        // ─── Language exclusion ──────────────────────────────────────────────
-        // Each switch is applied immediately. The server answers with the recounted
-        // totals, but the page reloads anyway so the chart, the table and the download
-        // links all come from one consistent rebuild - as a repository selection does.
-        const defaultExcludedLanguages = {{.DefaultExcludedLanguages}};
-        const languageToggles = document.querySelectorAll('.lang-toggle');
-
-        function showLanguageStatus(html) {
-            document.getElementById('langSelectionStatus').innerHTML = html;
-        }
-
-        function setLanguageTogglesDisabled(disabled) {
-            languageToggles.forEach(box => { box.disabled = disabled; });
-            const reset = document.getElementById('btnResetLanguages');
-            if (reset) reset.style.pointerEvents = disabled ? 'none' : '';
-        }
-
-        async function submitLanguageSelection(excluded, onFailure) {
-            setLanguageTogglesDisabled(true);
-            showLanguageStatus('<i class="fas fa-spinner fa-spin"></i> Recounting totals…');
-            try {
-                const res = await fetch('/api/excluded-languages', {
-                    method: 'POST',
-                    headers: {'Content-Type': 'application/json'},
-                    body: JSON.stringify({Languages: excluded})
-                });
-                if (!res.ok) throw new Error((await res.text()) || res.statusText);
-                reloadKeepingRows();
-            } catch (err) {
-                if (onFailure) onFailure();
-                setLanguageTogglesDisabled(false);
-                showLanguageStatus('<i class="fas fa-exclamation-triangle"></i> Could not apply: ' +
-                    String(err.message || err).replace(/</g, '&lt;'));
-            }
-        }
-
-        languageToggles.forEach(box => {
-            box.addEventListener('change', function() {
-                const excluded = Array.from(languageToggles).filter(b => !b.checked).map(b => b.value);
-                // Leaving nothing counted would produce an empty report, so the server
-                // refuses it; refusing it here too saves a round trip.
-                if (excluded.length === languageToggles.length) {
-                    box.checked = true;
-                    showLanguageStatus('<i class="fas fa-exclamation-triangle"></i> At least one language must remain counted.');
-                    return;
-                }
-                submitLanguageSelection(excluded, () => { box.checked = !box.checked; });
-            });
-        });
-
-        const resetLanguages = document.getElementById('btnResetLanguages');
-        if (resetLanguages) {
-            resetLanguages.addEventListener('click', () => submitLanguageSelection(defaultExcludedLanguages));
-        }
-
-        // ─── Report downloads ────────────────────────────────────────────────
-        // Reports are generated when first requested, which can take a moment on a large
-        // org. A plain download link would just appear to do nothing, so the click is
-        // intercepted to show progress and the file is handed to the browser afterwards.
-        document.querySelectorAll('.report-link').forEach(link => {
-            link.addEventListener('click', async function(event) {
-                event.preventDefault();
-                if (link.dataset.busy === '1') return;
-
-                const original = link.innerHTML;
-                link.dataset.busy = '1';
-                link.innerHTML = '<i class="fas fa-spinner fa-spin me-2"></i>Preparing…';
-
-                try {
-                    const res = await fetch(link.href);
-                    if (!res.ok) throw new Error((await res.text()) || res.statusText);
-
-                    // Honour the file name the server chose, so a customized report is
-                    // never saved under a name suggesting it covers the whole scan.
-                    const disposition = res.headers.get('Content-Disposition') || '';
-                    const match = /filename="?([^"]+)"?/.exec(disposition);
-                    const blob = await res.blob();
-                    const url = URL.createObjectURL(blob);
-                    const a = document.createElement('a');
-                    a.href = url;
-                    a.download = match ? match[1] : 'report';
-                    document.body.appendChild(a);
-                    a.click();
-                    a.remove();
-                    URL.revokeObjectURL(url);
-                } catch (err) {
-                    showSelectionStatus('<i class="fas fa-exclamation-triangle"></i> Could not prepare the report: ' + err, 'danger');
-                } finally {
-                    link.innerHTML = original;
-                    delete link.dataset.busy;
-                }
-            });
-        });
-
-        // Repository table sorting functionality
-        let currentSort = { column: 'codelines', direction: 'desc' };
-        
-        // Function to update sorting icons
-        function updateSortingIcons(activeColumn, direction) {
-            // Reset all icons
-            document.querySelectorAll('.sortable .sort-icon').forEach(icon => {
-                icon.className = 'fas fa-sort sort-icon';
-                icon.parentElement.classList.remove('sorted');
-            });
-            
-            // Set active column icon
-            const activeHeader = document.querySelector('[data-column="' + activeColumn + '"]');
-            if (activeHeader) {
-                const icon = activeHeader.querySelector('.sort-icon');
-                icon.className = 'fas fa-sort-' + (direction === 'asc' ? 'up' : 'down') + ' sort-icon';
-                activeHeader.classList.add('sorted');
-            }
-        }
-        
-        // Initialize sorting state on page load. The inline script has already restored any
-        // saved sort by then, so this shows the one applied rather than the default.
-        document.addEventListener('DOMContentLoaded', function() {
-            updateSortingIcons(currentSort.column, currentSort.direction);
-        });
-        
-        // direction is given when restoring a saved sort; a header click leaves it out
-        // and toggles instead. page is the page to show afterwards, 1 unless restoring.
-        function sortTable(column, direction, page) {
-            const tbody = document.getElementById('repositoryTableBody');
-            const rows = Array.from(tbody.querySelectorAll('tr'));
-            
-            // Determine sort direction
-            if (direction) {
-                currentSort.column = column;
-                currentSort.direction = direction;
-            } else if (currentSort.column === column) {
-                currentSort.direction = currentSort.direction === 'asc' ? 'desc' : 'asc';
-            } else {
-                currentSort.direction = 'desc'; // Default to descending for new column
-                currentSort.column = column;
-            }
-            
-            // Sort rows
-            rows.sort((a, b) => {
-                let aVal, bVal;
-                
-                if (column === 'repository' || column === 'branch' || column === 'language') {
-                    // Sorts on the primary language; repositories with no language data
-                    // carry an empty value and sort together.
-                    aVal = (a.dataset[column] || '').toLowerCase();
-                    bVal = (b.dataset[column] || '').toLowerCase();
-                    return currentSort.direction === 'asc' ?
-                        aVal.localeCompare(bVal) : bVal.localeCompare(aVal);
-                } else {
-                    aVal = parseInt(a.dataset[column]);
-                    bVal = parseInt(b.dataset[column]);
-                    return currentSort.direction === 'asc' ? aVal - bVal : bVal - aVal;
-                }
-            });
-            
-            placeRows(rows);
-            
-            // Update sort icons
-            updateSortingIcons(column, currentSort.direction);
-
-            // A new order starts from its first page.
-            showPage(page || 1);
-        }
-        
-        // Add click handlers to sortable columns
-        document.querySelectorAll('.sortable').forEach(header => {
-            header.addEventListener('click', () => {
-                sortTable(header.dataset.column);
-            });
-        });
-
-        // ─── Pagination ──────────────────────────────────────────────────────
-        // Every repository stays in the table and only PAGE_SIZE rows are shown, so the
-        // sort, the totals row and the selection checkboxes keep covering all of them.
-        // The page and sort survive the reload a selection change triggers, so a change
-        // made on page 4 does not land back on page 1.
-        const PAGE_SIZE = 50;
-        const TABLE_STATE_KEY = 'golc.repositoryTable';
-        let currentPage = 1;
-
-        function repositoryRows() {
-            return Array.from(document.querySelectorAll('#repositoryTableBody tr'));
-        }
-
-        // Re-append rows in the given order and renumber the counted ones. Deselected rows
-        // keep their dash: they are not part of the numbered sequence.
-        function placeRows(rows) {
-            const tbody = document.getElementById('repositoryTableBody');
-            let counted = 0;
-            rows.forEach(row => {
-                const numCell = row.querySelector('.row-num');
-                const box = row.querySelector('.repo-select');
-                if (numCell) {
-                    numCell.textContent = (box && !box.checked) ? '—' : ++counted;
-                }
-                tbody.appendChild(row);
-            });
-        }
-
-        // The page and sort are saved on every change of either. The row order is saved
-        // only by reloadKeepingRows, just before a change made on this page reloads it: the
-        // server ranks repositories by their recounted Code Lines, so without it switching a
-        // language off would move its repository down the table, away from where the user
-        // was looking. It is used once - any other load, a refresh or a new scan, gets the
-        // server's ranking again.
-        function saveTableState(keepOrder) {
-            try {
-                const state = {page: currentPage, column: currentSort.column, direction: currentSort.direction};
-                if (keepOrder) state.order = repositoryRows().map(row => row.dataset.key);
-                sessionStorage.setItem(TABLE_STATE_KEY, JSON.stringify(state));
-            } catch (e) { /* storage unavailable: the page still works, it just forgets */ }
-        }
-
-        function reloadKeepingRows() {
-            saveTableState(true);
-            window.location.reload();
-        }
-
-        // Restores a saved row order, but only for exactly the same repositories - a
-        // different result set in the same tab gets the server's ranking.
-        function restoreRowOrder(order) {
-            const rows = repositoryRows();
-            if (!Array.isArray(order) || order.length !== rows.length) return false;
-            const position = new Map(order.map((key, i) => [key, i]));
-            if (position.size !== rows.length || !rows.every(row => position.has(row.dataset.key))) return false;
-            placeRows(rows.sort((a, b) => position.get(a.dataset.key) - position.get(b.dataset.key)));
-            return true;
-        }
-
-        function loadTableState() {
-            try { return JSON.parse(sessionStorage.getItem(TABLE_STATE_KEY) || 'null'); }
-            catch (e) { return null; }
-        }
-
-        function showPage(page) {
-            const rows = repositoryRows();
-            const pages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
-            currentPage = Math.min(Math.max(1, page), pages);
-            const start = (currentPage - 1) * PAGE_SIZE;
-            const end = start + PAGE_SIZE;
-            rows.forEach((row, i) => { row.hidden = i < start || i >= end; });
-            renderPager(rows.length, pages, start, Math.min(end, rows.length));
-            saveTableState();
-        }
-
-        // Page numbers shown: the first, the last, and two either side of the current one,
-        // with a gap marker where pages are skipped.
-        function pagerNumbers(pages) {
-            const shown = [];
-            for (let p = 1; p <= pages; p++) {
-                if (p === 1 || p === pages || Math.abs(p - currentPage) <= 2) {
-                    if (shown.length && p - shown[shown.length - 1] > 1) shown.push(null);
-                    shown.push(p);
-                }
-            }
-            return shown;
-        }
-
-        function renderPager(total, pages, start, end) {
-            const pager = document.getElementById('repoPager');
-            pager.hidden = total <= PAGE_SIZE;
-            if (pager.hidden) return;
-
-            document.getElementById('repoPagerInfo').textContent =
-                'Showing ' + (start + 1) + '–' + end + ' of ' + formatNumber(total) + ' repositories';
-
-            const list = document.getElementById('repoPagerList');
-            list.innerHTML = '';
-            const item = (label, page, disabled, active) => {
-                const li = document.createElement('li');
-                li.className = 'page-item' + (disabled ? ' disabled' : '') + (active ? ' active' : '');
-                const a = document.createElement(disabled || active ? 'span' : 'a');
-                a.className = 'page-link';
-                a.textContent = label;
-                if (active) a.setAttribute('aria-current', 'page');
-                if (!disabled && !active) {
-                    a.href = '#repository-section';
-                    a.addEventListener('click', event => {
-                        event.preventDefault();
-                        showPage(page);
-                        const table = document.getElementById('repositoryTableBody').closest('table');
-                        if (table && table.getBoundingClientRect().top < 0) table.scrollIntoView({block: 'start'});
-                    });
-                }
-                li.appendChild(a);
-                list.appendChild(li);
-            };
-            item('« Prev', currentPage - 1, currentPage === 1, false);
-            pagerNumbers(pages).forEach(p => p === null ? item('…', 0, true, false) : item(String(p), p, false, p === currentPage));
-            item('Next »', currentPage + 1, currentPage === pages, false);
-        }
-
-        const savedTable = loadTableState();
-        if (savedTable && savedTable.column && restoreRowOrder(savedTable.order)) {
-            // Rows stay where they were before the reload; the header shows the sort they
-            // came from, and clicking it re-sorts by the current values.
-            currentSort.column = savedTable.column;
-            currentSort.direction = savedTable.direction;
-            updateSortingIcons(currentSort.column, currentSort.direction);
-            showPage(savedTable.page);
-        } else if (savedTable && savedTable.column &&
-            (savedTable.column !== currentSort.column || savedTable.direction !== currentSort.direction)) {
-            sortTable(savedTable.column, savedTable.direction, savedTable.page);
-        } else {
-            showPage(savedTable ? savedTable.page : 1);
-        }
-
-        // ─── Per-repository language switches ────────────────────────────────
-        // Each chip changes one language of one repository and is applied immediately.
-        // One change per request, so languages a row does not show - beyond its top five
-        // - are never touched by a switch on it.
-        const repoLanguageToggles = document.querySelectorAll('.repo-lang-toggle');
-
-        function postRepoLanguage(change) {
-            return fetch('/api/repo-languages', {
-                method: 'POST',
-                headers: {'Content-Type': 'application/json'},
-                body: JSON.stringify(change)
-            });
-        }
-
-        function showRepoLanguageStatus(html, variant) {
-            const el = document.getElementById('repoLangStatus');
-            el.className = 'small mt-2' + (variant ? ' text-' + variant : '');
-            el.innerHTML = html;
-        }
-
-        async function submitRepoLanguageChange(change, onFailure, report) {
-            repoLanguageToggles.forEach(box => { box.disabled = true; });
-            report('<i class="fas fa-spinner fa-spin"></i> Recounting totals…');
-            try {
-                let res = await postRepoLanguage(change);
-                if (res.status === 409) {
-                    // The language is the repository's last counted one: excluding it is a
-                    // deselection, so ask before doing that instead.
-                    const conflict = await res.json();
-                    if (!confirm(conflict.Language + ' is the last counted language of ' + conflict.Repository +
-                            '. Deselect ' + conflict.Repository + ' instead? It will be left out of every total and report.')) {
-                        if (onFailure) onFailure();
-                        repoLanguageToggles.forEach(box => { box.disabled = box.hasAttribute('data-locked'); });
-                        report('');
-                        return;
-                    }
-                    res = await postRepoLanguage(Object.assign({}, change, {Deselect: true}));
-                }
-                if (!res.ok) throw new Error((await res.text()) || res.statusText);
-                reloadKeepingRows();
-            } catch (err) {
-                if (onFailure) onFailure();
-                repoLanguageToggles.forEach(box => { box.disabled = box.hasAttribute('data-locked'); });
-                report('<i class="fas fa-exclamation-triangle"></i> Could not apply: ' +
-                    String(err.message || err).replace(/</g, '&lt;'), 'danger');
-            }
-        }
-
-        repoLanguageToggles.forEach(box => {
-            box.addEventListener('change', function() {
-                submitRepoLanguageChange({Key: box.dataset.key, Language: box.value, Counted: box.checked},
-                    () => { box.checked = !box.checked; }, showRepoLanguageStatus);
-            });
-        });
-
-        const resetRepoLanguages = document.getElementById('btnResetRepoLanguages');
-        if (resetRepoLanguages) {
-            resetRepoLanguages.addEventListener('click', () =>
-                submitRepoLanguageChange({ResetAll: true}, null, html => showLanguageStatus(html)));
-        }
-
-    </script>
-  </body>
-</html>
-
-{{/* Renders a repository's largest languages as switchable chips - "Go 12.3K", "Java
-     4.1K" - each counted or excluded for this repository alone. Languages excluded for
-     every repository are not offered here: the Languages card switches those. An em dash
-     when the repository has no such language, so "unknown" is visibly unknown rather
-     than an empty-looking cell. */}}
-{{define "languageChips"}}{{if .LanguageChips}}<div class="repo-lang-chips">{{range .LanguageChips}}<label class="repo-lang-chip{{if .Excluded}} excluded{{end}}{{if .Everywhere}} locked{{end}}" title="{{if .Everywhere}}Excluded for all repositories — switch it on in the Languages card{{else if and .Excluded $.Deselected}}Switch on to count {{.Language}} and select {{$.Repository}} again{{else if .Excluded}}Excluded from {{$.Repository}} only — switch on to count it again{{else}}Switch off to leave {{.Language}} out of {{$.Repository}}'s total{{end}}"><input type="checkbox" class="form-check-input repo-lang-toggle" data-key="{{$.Key}}" value="{{.Language}}" aria-label="Count {{.Language}} in {{$.Repository}}"{{if not .Excluded}} checked{{end}}{{if .Everywhere}} disabled data-locked{{end}}><span class="repo-lang-name">{{.Language}}</span><span class="repo-lang-loc">{{.CodeLinesF}}</span></label>{{end}}</div>{{else}}<span class="text-muted">&mdash;</span>{{end}}{{end}}
-`
-
-// Repository Detail HTML template
-const repositoryDetailTemplate = `
-<!DOCTYPE html>
-<html lang="en-US" dir="ltr">
-  <head>
-    <meta charset="utf-8">
-    <meta http-equiv="X-UA-Compatible" content="IE=edge">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>{{.Repository}} - Repository Details</title>
-    <link rel="icon" type="image/svg+xml" href="/dist/img/favicon.svg">
-    <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@200;300;400;500;600;700&amp;display=swap" rel="stylesheet">
-    <link href="/dist/css/theme.min.css" rel="stylesheet" type="text/css" />
-    <link href="/dist/vendors/fontawesome/css/all.min.css" rel="stylesheet" type="text/css" />
-    <style>
-      .navbar {
-        background: rgba(253, 106, 133, 0.15) !important;
-        backdrop-filter: blur(10px);
-        box-shadow: 0 1px 3px rgba(0,0,0,0.1);
-        border-bottom: 1px solid rgba(253, 106, 133, 0.2);
-        padding: 0.25rem 0 !important;
-        min-height: 3rem !important;
-      }
-      
-      .navbar-brand {
-        padding: 0.25rem 0 !important;
-      }
-      
-      .navbar-brand img {
-        height: 2rem !important;
-        filter: brightness(1.1);
-      }
-      
-      .navbar-nav {
-        padding: 0.25rem 0 !important;
-      }
-      
-      .navbar-nav .nav-link {
-        font-weight: 500;
-        color: rgba(255,255,255,0.9) !important;
-        transition: all 0.3s ease;
-        padding: 0.25rem 1rem !important;
-        font-size: 0.9rem;
-      }
-      
-      .navbar-nav .nav-link:hover {
-        color: #fd6a85 !important;
-        background-color: rgba(253, 106, 133, 0.1);
-        border-radius: 4px;
-      }
-      
-      .back-btn {
-        color: #007bff;
-        text-decoration: none;
-        font-weight: 500;
-      }
-      
-      .back-btn:hover {
-        color: #fd6a85;
-      }
-      
-      .stat-card {
-        background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-        color: white;
-        border-radius: 10px;
-        padding: 1.5rem;
-        margin-bottom: 1rem;
-      }
-      
-      .lang-table th {
-        background-color: #343a40;
-        color: white;
-      }
-      
-      .repo-external-link {
-        color: #fff;
-        text-decoration: none;
-        transition: all 0.3s ease;
-        display: inline-flex;
-        align-items: center;
-        gap: 0.5rem;
-      }
-      
-      .repo-external-link:hover {
-        color: #00d4aa;
-        text-decoration: none;
-      }
-      
-      .repo-external-link i {
-        font-size: 1.1em;
-      }
-    </style>
-  </head>
-  <body>
-    <main class="main" id="top">
-      <nav class="navbar navbar-expand-lg fixed-top navbar-dark" data-navbar-on-scroll="data-navbar-on-scroll">
-       <div class="container"><a class="navbar-brand" href="/"><img src="/dist/img/golc-logo-reversed.svg" alt="GoLC" style="height:36px;width:auto;" /></a>
-          <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbarSupportedContent" aria-controls="navbarSupportedContent" aria-expanded="false" aria-label="Toggle navigation"><i class="fa-solid fa-bars text-white fs-3"></i></button>
-          <div class="collapse navbar-collapse" id="navbarSupportedContent">
-            <ul class="navbar-nav ms-auto mt-2 mt-lg-0">
-              <li class="nav-item"><a class="nav-link" href="/">Dashboard</a></li>
-              <li class="nav-item"><a class="nav-link" href="#" id="apiButton">API</a></li>
-            </ul>
-          </div>
-        </div>
-      </nav>
-      
-      <div class="bg-dark" style="padding-top: 5rem; padding-bottom: 2rem;">
-        <div class="container">
-          <div class="row">
-            <div class="col-12">
-              <div class="mb-3">
-                <a href="/" class="back-btn">
-                  <i class="fas fa-arrow-left"></i> Back to Dashboard
-                </a>
-              </div>
-              <h1 class="text-white fs-3 mb-4">
-                <i class="fab fa-git-alt"></i> {{.Repository}}
-              </h1>
-              
-              <div class="row">
-                <div class="col-md-4">
-                  <div class="stat-card">
-                    <h5><i class="fas fa-info-circle"></i> Repository Info</h5>
-                    <p><strong>Organization:</strong> {{.Organization}}</p>
-                    <p><strong>Main Branch:</strong> {{.MainBranch}}</p>
-                    <p><strong>Repository:</strong> 
-                      <a href="{{.RepositoryURL}}" target="_blank" class="repo-external-link">
-                        <i class="{{.PlatformIcon}}"></i>
-                        {{.Repository}}
-                        <i class="fas fa-external-link-alt" style="font-size: 0.8em; margin-left: 0.3rem;"></i>
-                      </a>
-                    </p>
-                  </div>
-                </div>
-                
-                <div class="col-md-4">
-                  <div class="stat-card">
-                    <h5><i class="fas fa-chart-line"></i> Summary Stats</h5>
-                    <p><strong>Total Lines:</strong> {{.TotalLinesF}}</p>
-                    <p><strong>Code Lines:</strong> {{.TotalCodeLinesF}}</p>
-                    <p><strong>Languages:</strong> {{len .Languages}}</p>
-                    <p class="small" style="margin-top: 0.5rem; opacity: 0.95;"><i class="fas fa-info-circle"></i> {{.NoteLOCExcluded}}</p>
-                  </div>
-                </div>
-                
-                <div class="col-md-4">
-                  <div class="stat-card">
-                    <h5><i class="fas fa-code"></i> Code Details</h5>
-                    <p><strong>Blank Lines:</strong> {{.TotalBlankLinesF}}</p>
-                    <p><strong>Comments:</strong> {{.TotalCommentsF}}</p>
-                    <p><strong>Files:</strong> Multiple</p>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-      
-      <!-- Language Breakdown Section -->
-      <section style="background-color: #f8f9fa; padding: 3rem 0;">
-        <div class="container">
-          <div class="row">
-            <div class="col-12">
-              <h2 class="text-center mb-4">
-                <i class="fas fa-code"></i> Language Breakdown for {{.Repository}}
-              </h2>
-              {{if .Deselected}}
-              <div class="alert alert-secondary d-flex align-items-center gap-2" role="status">
-                <i class="fas fa-ban"></i>
-                <span><strong>{{.Repository}} is deselected</strong> and left out of every total and report.
-                  Switch a language on below to count it and select the repository again, or select it in the
-                  repository table on the <a href="/#repository-section">results page</a>.</span>
-              </div>
-              {{end}}
-              <div class="card shadow">
-                <div class="card-body">
-                  <div class="table-responsive">
-                    <table class="table table-striped lang-table">
-                      <thead>
-                        <tr>
-                          <th style="width:4.5rem;" title="Switch a language off to leave it out of this repository's Code Lines">Counted</th>
-                          <th>Language</th>
-                          <th>Files</th>
-                          <th>Total Lines</th>
-                          <th>Blank Lines</th>
-                          <th>Comments</th>
-                          <th>Code Lines</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {{$repo := .Repository}}{{$key := .RepoKey}}{{$deselected := .Deselected}}
-                        {{range .Languages}}
-                        <tr{{if .Excluded}} class="text-muted"{{end}}>
-                          <td>
-                            {{/* A language excluded for every repository is switched in the
-                                 results page's Languages card, so its switch here is locked. */}}
-                            <div class="form-check form-switch m-0" title="{{if .Everywhere}}Excluded for all repositories — switch it on in the Languages card on the results page{{else if $deselected}}Switch on to count {{.Language}} and select {{$repo}} again{{else if .Excluded}}Excluded from {{$repo}} only — switch on to count it again{{else}}Switch off to leave {{.Language}} out of {{$repo}}'s total{{end}}">
-                              <input class="form-check-input detail-lang-toggle" type="checkbox" role="switch" data-key="{{$key}}" value="{{.Language}}"
-                                     aria-label="Count {{.Language}} in {{$repo}}"{{if not .Excluded}} checked{{end}}{{if .Everywhere}} disabled{{end}}>
-                            </div>
-                          </td>
-                          <td><strong>{{.Language}}</strong>{{if .Everywhere}} <span class="badge bg-secondary" style="font-size:0.65em;">excluded for all repositories</span>{{else if .Excluded}} <span class="badge bg-warning text-dark" style="font-size:0.65em;">excluded here</span>{{end}}</td>
-                          <td>{{.FilesF}}</td>
-                          <td>{{.LinesF}}</td>
-                          <td>{{.BlankLinesF}}</td>
-                          <td>{{.CommentsF}}</td>
-                          <td><strong>{{.CodeLinesF}}</strong></td>
-                        </tr>
-                        {{end}}
-                      </tbody>
-                    </table>
-                    <div id="detailLangStatus" class="small" role="status" aria-live="polite"></div>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-      </section>
-      
-      {{if .OtherBranches}}
-      <!-- Other Branches Section -->
-      <section style="padding: 3rem 0;">
-        <div class="container">
-          <div class="row">
-            <div class="col-12">
-              <h2 class="text-center mb-4">
-                <i class="fas fa-code-branch"></i> Other Branches
-              </h2>
-              <div class="card shadow">
-                <div class="card-body">
-                  <div class="table-responsive">
-                    <table class="table table-striped">
-                      <thead class="table-dark">
-                        <tr>
-                          <th>Branch</th>
-                          <th>Total Lines</th>
-                          <th>Blank Lines</th>
-                          <th>Comments</th>
-                          <th>Code Lines</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {{range .OtherBranches}}
-                        <tr>
-                          <td><strong>{{.Branch}}</strong></td>
-                          <td>{{.LinesF}}</td>
-                          <td>{{.BlankLinesF}}</td>
-                          <td>{{.CommentsF}}</td>
-                          <td><strong>{{.CodeLinesF}}</strong></td>
-                        </tr>
-                        {{end}}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-      </section>
-      {{end}}
-
-      {{if .Files}}
-      <!-- File Tree Section -->
-      <section style="background-color:#f8f9fa;padding:3rem 0;">
-        <div class="container">
-          <div class="row">
-            <div class="col-12">
-              <h2 class="text-center mb-4">
-                <i class="fas fa-sitemap"></i> File Tree <small class="text-muted fs-6">({{len .Files}} files)</small>
-              </h2>
-              <div class="card shadow">
-                <div class="card-body p-0">
-                  <div class="px-3 pt-3 pb-2 d-flex gap-2 align-items-center border-bottom">
-                    <input type="text" id="treeSearch" class="form-control form-control-sm" placeholder="Search files and folders..." style="max-width:360px;">
-                    <button class="btn btn-sm btn-outline-secondary" onclick="expandAll()">Expand all</button>
-                    <button class="btn btn-sm btn-outline-secondary" onclick="collapseAll()">Collapse all</button>
-                    <span id="treeMatchCount" class="text-muted small ms-auto"></span>
-                  </div>
-                  <div style="overflow-y:auto;max-height:650px;">
-                    <table class="table table-sm mb-0" id="treeTable" style="border-collapse:collapse;">
-                      <thead style="position:sticky;top:0;background:#343a40;color:#fff;z-index:2;">
-                        <tr>
-                          <th style="padding:.5rem 1rem;font-weight:600;">Name</th>
-                          <th style="padding:.5rem 1rem;text-align:right;white-space:nowrap;font-weight:600;">Code Lines</th>
-                        </tr>
-                      </thead>
-                      <tbody id="treeBody"></tbody>
-                    </table>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-      </section>
-      <script>
-      (function(){
-        var RAW = [
-          {{range .Files}}{"p":{{.File | printf "%q"}},"c":{{.CodeLines}}},
-          {{end}}
-        ];
-
-        // ── Build tree ──────────────────────────────────────────────
-        function buildTree(files) {
-          var root = {name:'', children:{}, fileList:[], loc:0, isDir:true};
-          files.forEach(function(f){
-            var parts = f.p.replace(/\\/g,'/').split('/');
-            var node = root;
-            for (var i=0;i<parts.length-1;i++){
-              var seg=parts[i];
-              if(!node.children[seg]) node.children[seg]={name:seg,children:{},fileList:[],loc:0,isDir:true};
-              node=node.children[seg];
-            }
-            node.fileList.push({name:parts[parts.length-1],loc:f.c});
-          });
-          function sumLOC(n){
-            var t=0;
-            n.fileList.forEach(function(f){t+=f.loc;});
-            Object.values(n.children).forEach(function(c){t+=sumLOC(c);c.loc=c._sum;});
-            n._sum=t; return t;
-          }
-          sumLOC(root); root.loc=root._sum;
-          function fix(n){n.loc=n._sum; Object.values(n.children).forEach(fix);}
-          fix(root);
-          return root;
-        }
-
-        // ── Flatten tree to rows ─────────────────────────────────────
-        var allRows=[];
-        function flatten(node, depth, parentId){
-          var sorted = Object.keys(node.children).sort();
-          sorted.forEach(function(k){
-            var child=node.children[k];
-            var id='n'+(allRows.length);
-            allRows.push({id:id,parentId:parentId,depth:depth,name:child.name,loc:child.loc,isDir:true,open:false,visible:true,matched:true});
-            flatten(child,depth+1,id);
-          });
-          var sortedFiles=node.fileList.slice().sort(function(a,b){return b.loc-a.loc;});
-          sortedFiles.forEach(function(f){
-            allRows.push({id:'n'+(allRows.length),parentId:parentId,depth:depth,name:f.name,loc:f.loc,isDir:false,visible:true,matched:true});
-          });
-        }
-
-        var tree=buildTree(RAW);
-        flatten(tree,0,null);
-
-        // ── Render ───────────────────────────────────────────────────
-        var tbody=document.getElementById('treeBody');
-
-        function fmtLOC(n){
-          if(n===0) return '<span style="color:#aaa;">—</span>';
-          return n.toLocaleString();
-        }
-
-        function render(){
-          var html='';
-          allRows.forEach(function(r,i){
-            if(!r.visible) return;
-            var indent=r.depth*20;
-            var icon, toggle='';
-            if(r.isDir){
-              icon=r.open?'<i class="fas fa-folder-open" style="color:#f5a623;margin-right:6px;"></i>'
-                         :'<i class="fas fa-folder" style="color:#f5a623;margin-right:6px;"></i>';
-              toggle='<i class="fas fa-chevron-'+(r.open?'down':'right')+'" style="color:#aaa;font-size:.7rem;margin-right:6px;"></i>';
-            } else {
-              var ext=r.name.split('.').pop().toLowerCase();
-              icon='<i class="fas fa-file-code" style="color:#6c757d;margin-right:6px;"></i>';
-            }
-            var bg = r.matched && document.getElementById('treeSearch').value ? 'background:#fffde7;' : '';
-            var cursor = r.isDir ? 'cursor:pointer;' : '';
-            var nameHtml = r.isDir
-              ? '<span style="font-weight:600;">'+escHtml(r.name)+'</span>'
-              : '<span style="font-family:monospace;font-size:.85rem;">'+escHtml(r.name)+'</span>';
-            html += '<tr data-i="'+i+'" style="border-bottom:1px solid #e9ecef;'+cursor+bg+'" '
-              +(r.isDir?'onclick="toggleDir('+i+')"':'')+'>'
-              +'<td style="padding:.4rem 1rem .4rem '+(16+indent)+'px;">'
-              +toggle+icon+nameHtml+'</td>'
-              +'<td style="padding:.4rem 1rem;text-align:right;white-space:nowrap;font-size:.9rem;">'+fmtLOC(r.loc)+'</td>'
-              +'</tr>';
-          });
-          tbody.innerHTML=html;
-          updateMatchCount();
-        }
-
-        function escHtml(s){return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');}
-
-        function getDescendantIds(i){
-          var depth=allRows[i].depth, ids=[];
-          for(var j=i+1;j<allRows.length;j++){
-            if(allRows[j].depth<=depth) break;
-            ids.push(j);
-          }
-          return ids;
-        }
-
-        window.toggleDir=function(i){
-          var r=allRows[i];
-          r.open=!r.open;
-          var desc=getDescendantIds(i);
-          if(r.open){
-            // show only direct children
-            desc.forEach(function(j){
-              if(allRows[j].depth===r.depth+1) allRows[j].visible=true;
-            });
-          } else {
-            // hide all descendants
-            desc.forEach(function(j){ allRows[j].visible=false; allRows[j].open=false; });
-          }
-          render();
-        };
-
-        window.expandAll=function(){
-          allRows.forEach(function(r){r.visible=true; if(r.isDir) r.open=true;});
-          render();
-        };
-        window.collapseAll=function(){
-          allRows.forEach(function(r){
-            if(r.depth===0) r.visible=true; else r.visible=false;
-            r.open=false;
-          });
-          render();
-        };
-
-        // ── Search ───────────────────────────────────────────────────
-        function updateMatchCount(){
-          var q=document.getElementById('treeSearch').value;
-          if(!q){document.getElementById('treeMatchCount').textContent='';return;}
-          var n=allRows.filter(function(r){return r.visible&&r.matched;}).length;
-          document.getElementById('treeMatchCount').textContent=n+' match'+(n===1?'':'es');
-        }
-
-        document.getElementById('treeSearch').addEventListener('input',function(){
-          var q=this.value.toLowerCase();
-          if(!q){
-            allRows.forEach(function(r){r.matched=true;});
-            collapseAll(); return;
-          }
-          // Mark matched rows and expose their ancestors
-          var matchedIdxs=new Set();
-          allRows.forEach(function(r,i){ r.matched=r.name.toLowerCase().includes(q); if(r.matched) matchedIdxs.add(i); });
-          // For each match, make all ancestors visible+open
-          matchedIdxs.forEach(function(i){
-            for(var j=i-1;j>=0;j--){
-              if(allRows[j].depth<allRows[i].depth&&allRows[j].isDir){
-                allRows[j].open=true; allRows[j].visible=true;
-                if(allRows[j].depth===0) break;
-              }
-            }
-            allRows[i].visible=true;
-          });
-          // Hide rows that are neither matched nor ancestors
-          allRows.forEach(function(r,i){
-            if(!matchedIdxs.has(i) && !(r.open&&r.isDir)) {
-              // show if parent is open and this row is matched or on the path to a match
-              var parentOpen=r.depth===0||true;
-              if(!r.matched) r.visible=r.open;
-            }
-          });
-          render();
-        });
-
-        // Initial render (root level only)
-        collapseAll();
-      })();
-      </script>
-      {{end}}
-
-    </main>
-
-    <script>
-      // Each switch changes one language of this repository, applied immediately. The page
-      // reloads so the totals above come from the recount.
-      (function(){
-        var toggles = document.querySelectorAll('.detail-lang-toggle');
-        function status(html, danger) {
-          var el = document.getElementById('detailLangStatus');
-          if (!el) return;
-          el.className = 'small' + (danger ? ' text-danger' : '');
-          el.innerHTML = html;
-        }
-        toggles.forEach(function(box) {
-          function post(change) {
-            return fetch('/api/repo-languages', {
-              method: 'POST',
-              headers: {'Content-Type': 'application/json'},
-              body: JSON.stringify(change)
-            });
-          }
-          box.addEventListener('change', function() {
-            var change = {Key: box.dataset.key, Language: box.value, Counted: box.checked};
-            toggles.forEach(function(b) { b.disabled = true; });
-            status('<i class="fas fa-spinner fa-spin"></i> Recounting totals…');
-            post(change).then(function(res) {
-              if (res.status !== 409) return res;
-              // The repository's last counted language: offer to deselect it instead.
-              return res.json().then(function(conflict) {
-                if (!confirm(conflict.Language + ' is the last counted language of ' + conflict.Repository +
-                    '. Deselect ' + conflict.Repository + ' instead? It will be left out of every total and report.')) {
-                  throw new Error('cancelled');
-                }
-                change.Deselect = true;
-                return post(change);
-              });
-            }).then(function(res) {
-              if (res.ok) { window.location.reload(); return; }
-              return res.text().then(function(text) { throw new Error(text || res.statusText); });
-            }).catch(function(err) {
-              if (err.message === 'cancelled') {
-                box.checked = !box.checked;
-                toggles.forEach(function(b) { b.disabled = b.hasAttribute('data-locked'); });
-                status('');
-                return;
-              }
-              box.checked = !box.checked;
-              toggles.forEach(function(b) { b.disabled = b.hasAttribute('data-locked'); });
-              status('<i class="fas fa-exclamation-triangle"></i> Could not apply: ' +
-                String(err.message || err).replace(/</g, '&lt;'), true);
-            });
-          });
-          // Switches locked by the template stay locked after a failed request.
-          if (box.disabled) box.setAttribute('data-locked', '');
-        });
-      })();
-    </script>
-    <script src="/dist/vendors/bootstrap/js/bootstrap.bundle.min.js"></script>
-  </body>
-</html>
-`

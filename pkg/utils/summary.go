@@ -71,10 +71,14 @@ func SaveScanSummary(baseResultsDir string, summary ScanSummary) error {
 // PersistScanSummary saves the scan summary and logs (rather than propagates) any
 // error. A failed summary write must never abort an otherwise-successful scan, so
 // every platform funnels through this helper instead of repeating the same
-// save-and-log boilerplate.
+// save-and-log boilerplate. The repositories recorded with RecordNotCounted are saved
+// beside it, naming the ones the summary only counts.
 func PersistScanSummary(baseResultsDir string, summary ScanSummary) {
 	if err := SaveScanSummary(baseResultsDir, summary); err != nil {
 		NewLogger().Errorf("❌ Error saving scan summary: %v", err)
+	}
+	if err := SaveNotCountedRepos(baseResultsDir, takeNotCounted()); err != nil {
+		NewLogger().Errorf("❌ Error saving the repositories not counted: %v", err)
 	}
 }
 

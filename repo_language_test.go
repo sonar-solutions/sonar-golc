@@ -6,10 +6,10 @@ package main
 import (
 	"bytes"
 	"encoding/json"
-	"html/template"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -63,7 +63,7 @@ func TestRepoLanguageExclusionRecountsTheRepositoryAndTotals(t *testing.T) {
 		t.Errorf("ReposWithOwnExclusions = %d, SelectionActive = %v", pd.ReposWithOwnExclusions, pd.SelectionActive)
 	}
 	// The global set is untouched, so the Languages card offers no reset of it.
-	if !pd.ExcludedLanguagesIsDefault {
+	if !utils.LoadLanguageExclusion(resultsBaseDir).GlobalIsDefault() {
 		t.Error("a per-repository exclusion should not make the global set non-default")
 	}
 }
@@ -149,7 +149,7 @@ func TestExcludingTheLastLanguageAsksToDeselect(t *testing.T) {
 	if rec.Code != http.StatusConflict {
 		t.Fatalf("status = %d, want 409 (body: %s)", rec.Code, rec.Body.String())
 	}
-	var conflict LastLanguageConflict
+	var conflict NothingLeftConflict
 	if err := json.Unmarshal(rec.Body.Bytes(), &conflict); err != nil {
 		t.Fatalf("409 body is not JSON: %v", err)
 	}
@@ -186,12 +186,8 @@ func TestExcludingTheLastLanguageAsksToDeselect(t *testing.T) {
 	if err != nil {
 		t.Fatalf("getRepositoryDetailData: %v", err)
 	}
-	var buf bytes.Buffer
-	if err := parseRepositoryTemplate(t).Execute(&buf, detail); err != nil {
-		t.Fatalf("template: %v", err)
-	}
-	if !detail.Deselected || !strings.Contains(buf.String(), "keep is deselected") {
-		t.Error("the detail page of a deselected repository should say it is deselected")
+	if !detail.Deselected || !strings.Contains(renderPage(t, "repository.html", detail), "This repository is left out") {
+		t.Error("the detail page of a deselected repository should say it is left out")
 	}
 }
 
@@ -214,11 +210,6 @@ func TestLastLanguageOfTheLastRepositoryCannotDeselectIt(t *testing.T) {
 func TestLanguageSwitchesKeepTheirConfirmFlow(t *testing.T) {
 	setupLanguageFixture(t)
 	out := renderTemplate(t, snapshot())
-	// A checkbox applies at once, so nothing can be left unapplied for a switch's reload
-	// to discard - the guard that protected against that is gone with the Apply button.
-	if strings.Contains(out, "hasUnappliedSelection") {
-		t.Error("the unapplied-selection guard should be gone")
-	}
 	for _, want := range []string{"res.status === 409", "Deselect: true"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("page script missing %q", want)
@@ -284,8 +275,8 @@ func TestRepoLanguageExclusionProducesSelectionReports(t *testing.T) {
 	}
 
 	out := renderTemplate(t, snapshot())
-	if !strings.Contains(out, "Current selection &mdash; 1 repository with its own language exclusions") {
-		t.Error("the reports menu should describe the per-repository exclusion")
+	if !strings.Contains(out, "Left out by you:</b> Kubernetes in keep.") {
+		t.Error("the page should describe the per-repository exclusion")
 	}
 }
 
@@ -299,27 +290,21 @@ func TestRepositoryRowRendersLanguageChips(t *testing.T) {
 	for _, want := range []string{
 		`data-key="` + keyKeep + `" value="Go" aria-label="Count Go in keep" checked>`,
 		`data-key="` + keyKeep + `" value="Kubernetes" aria-label="Count Kubernetes in keep">`,
-		`repo-lang-chip excluded`,
+		`class="chip excluded"`,
 		`id="repoPager"`,
-		`id="btnResetRepoLanguages"`,
-		`excl. in 1`,
-		`1 repository excludes languages of its own`,
+		`Left out by you:</b> Kubernetes in keep.`,
 		// The row order is saved just before the reload a change triggers, and restored
 		// once, so a repository whose Code Lines just dropped does not move down the table.
 		`if (keepOrder) state.order = repositoryRows().map(row => row.dataset.key);`,
-		`restoreRowOrder(savedTable.order)`,
+		`restoreRowOrder(saved.order)`,
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("rendered page missing %q", want)
 		}
 	}
-	// A globally excluded language still shows in the row, switched off and locked: it is
-	// switched on the Languages card, not per repository.
-	if !strings.Contains(out, `data-key="`+keyKeep+`" value="YAML" aria-label="Count YAML in keep" disabled data-locked>`) {
-		t.Error("a globally excluded language should show as a locked, switched-off chip")
-	}
-	if !strings.Contains(out, "Excluded for all repositories — switch it on in the Languages card") {
-		t.Error("a locked chip should say where it is switched")
+	// A language left out of every repository is switched in the panel, not here.
+	if strings.Contains(out, `aria-label="Count YAML in keep"`) {
+		t.Error("a globally excluded language should not have a switch in the row")
 	}
 }
 
@@ -337,28 +322,18 @@ func TestRepositoryDetailOffersLanguageSwitches(t *testing.T) {
 		t.Errorf("detail = key %q, %d code lines; want %q and 1000", detail.RepoKey, detail.TotalCodeLines, keyKeep)
 	}
 
-	var buf bytes.Buffer
-	if err := parseRepositoryTemplate(t).Execute(&buf, detail); err != nil {
-		t.Fatalf("template: %v", err)
-	}
-	out := buf.String()
+	out := renderPage(t, "repository.html", detail)
 	for _, want := range []string{
-		`value="Kubernetes"` + "\n" + `                                     aria-label="Count Kubernetes in keep">`,
-		`value="YAML"` + "\n" + `                                     aria-label="Count YAML in keep" disabled>`,
-		"excluded for all repositories",
-		"excluded here",
-		`id="detailLangStatus"`,
+		`value="Go" aria-label="Count Go in this repository" checked>`,
+		`value="Kubernetes" aria-label="Count Kubernetes in this repository">`,
+		`value="YAML" aria-label="Count YAML in this repository" disabled>`,
+		"Left out of this repo",
+		"Not counted in any repo.",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("detail page missing %q", want)
 		}
 	}
-}
-
-// parseRepositoryTemplate parses the detail page exactly as the /repository/ handler does.
-func parseRepositoryTemplate(t *testing.T) *template.Template {
-	t.Helper()
-	return template.Must(template.New("repository").Parse(repositoryDetailTemplate))
 }
 
 // deselectKeepByItsLastLanguage leaves keep deselected with both its counted languages
@@ -476,7 +451,7 @@ func TestResetButtonIsOfferedForAnySelection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(renderTemplate(t, pd), `id="btnResetSelection" class="btn btn-sm btn-outline-danger" disabled`) {
+	if !strings.Contains(renderTemplate(t, pd), `id="btnResetSelection" disabled`) {
 		t.Error("with nothing to reset the button should be disabled")
 	}
 	// A language selection alone, no repository deselected, is something to reset.
@@ -484,10 +459,10 @@ func TestResetButtonIsOfferedForAnySelection(t *testing.T) {
 		t.Fatalf(msgApplyRepoLanguage, err)
 	}
 	out := renderTemplate(t, snapshot())
-	if strings.Contains(out, `id="btnResetSelection" class="btn btn-sm btn-outline-danger" disabled`) {
+	if strings.Contains(out, `id="btnResetSelection" disabled`) {
 		t.Error("with a language selection the reset button should be enabled")
 	}
-	if !strings.Contains(out, "fetch('/api/reset-selection'") {
+	if !strings.Contains(out, "applyChange('/api/reset-selection'") {
 		t.Error("the reset button should call the full reset")
 	}
 }
@@ -513,8 +488,8 @@ func TestDeselectedRowShowsZeroAndEveryLanguageOff(t *testing.T) {
 		}
 	}
 	// The repository keeps its real figures everywhere else.
-	if pd.DeselectedCodeLines != utils.FormatCodeLines(1100) {
-		t.Errorf("DeselectedCodeLines = %q, want keep's real 1.10K", pd.DeselectedCodeLines)
+	if got := pd.Deselected[0].CodeLines; got != 1100 {
+		t.Errorf("keep = %d code lines among the deselected, want its real 1100", got)
 	}
 	// Its detail page shows the same.
 	detail, err := getRepositoryDetailData(repoKeep, branchMain)
@@ -592,13 +567,14 @@ func TestLanguagesCardShowsCountedLines(t *testing.T) {
 	if k8s.CountedLinesF != "0" || k8s.RelativePct != 0 {
 		t.Errorf("Kubernetes = %+v, want 0 counted lines and no bar", k8s)
 	}
-	if pd.RepoExcludedCodeLines != "100" {
-		t.Errorf("RepoExcludedCodeLines = %q, want 100", pd.RepoExcludedCodeLines)
+	if pd.LeftOut.Lines != "100" {
+		t.Errorf("LeftOut.Lines = %q, want 100", pd.LeftOut.Lines)
 	}
 	out := renderTemplate(t, pd)
 	for _, want := range []string{
-		"0 of 100 scanned lines count: 1 repository excludes Kubernetes of its own",
-		"1 repository excludes languages of its own · 100 LOC",
+		"0 of 100 lines count: 1 repository left it out",
+		"Kubernetes in keep.",
+		"100 lines less than the full scan",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("rendered card missing %q", want)
@@ -611,12 +587,9 @@ func TestRowOrderIsKeptForOneReloadOnly(t *testing.T) {
 	// html/template strips script comments, so this reads the rendered script as served.
 	out := renderTemplate(t, snapshot())
 
-	// Every reload the page itself triggers keeps the rows, through one function.
-	if n := strings.Count(out, "window.location.reload();"); n != 1 {
-		t.Errorf("found %d direct reloads, want only the one inside reloadKeepingRows", n)
-	}
-	if n := strings.Count(out, "reloadKeepingRows();"); n != 4 {
-		t.Errorf("reloadKeepingRows is called %d times, want 4 (checkboxes, reset, Languages card, repository switches)", n)
+	// Languages, repositories and a repository's own languages all reload keeping the rows.
+	if n := strings.Count(out, "reloadKeepingRows)"); n != 3 {
+		t.Errorf("reloadKeepingRows is passed %d times, want 3", n)
 	}
 	// Only that function saves the order; the save on every page change leaves it out,
 	// so a saved order is used for one load and never freezes the table.
@@ -625,11 +598,6 @@ func TestRowOrderIsKeptForOneReloadOnly(t *testing.T) {
 	}
 	if !strings.Contains(out, "saveTableState();") {
 		t.Error("showPage should still save the page and sort")
-	}
-	// The header icon follows the sort actually applied.
-	if strings.Contains(out, "updateSortingIcons('codelines', 'desc');") ||
-		!strings.Contains(out, "updateSortingIcons(currentSort.column, currentSort.direction);") {
-		t.Error("the load handler should show the applied sort, not reset it to Code Lines")
 	}
 }
 
@@ -646,11 +614,8 @@ func TestDeselectedRepositoriesOwnExclusionsAreNotCounted(t *testing.T) {
 	if pd.ReposWithOwnExclusions != 0 {
 		t.Errorf("ReposWithOwnExclusions = %d, want 0: keep is deselected", pd.ReposWithOwnExclusions)
 	}
-	if strings.Contains(pd.NoteLOCExcluded, "also exclude") {
-		t.Errorf("note %q counts a deselected repository", pd.NoteLOCExcluded)
-	}
-	if strings.Contains(pd.SelectionLabel, "own language exclusions") {
-		t.Errorf("reports label %q counts a deselected repository", pd.SelectionLabel)
+	if got := pd.LeftOut.Items; !reflect.DeepEqual(got, []string{repoKeep}) {
+		t.Errorf("LeftOut.Items = %q, want the repository alone: its languages follow from it", got)
 	}
 
 	if rec := serveReport(t, reportGlobalCustomized); rec.Code != http.StatusOK {
@@ -705,11 +670,7 @@ func TestDetailSwitchesOfADeselectedRepositorySayTheySelectItAgain(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var buf bytes.Buffer
-	if err := parseRepositoryTemplate(t).Execute(&buf, detail); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(buf.String(), "Switch on to count Go and select keep again") {
+	if !strings.Contains(renderPage(t, "repository.html", detail), "Switch on to count Go and select keep again") {
 		t.Error("a deselected repository's detail switch should say it selects the repository again")
 	}
 }

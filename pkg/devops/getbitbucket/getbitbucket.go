@@ -789,11 +789,12 @@ func listReposForProject(parms ParamsProjectBitbucket, projectKey string) (int, 
 						Href string `json:"href"`
 					} `json:"self"`
 				} `json:"links"`
-				Name       string `json:"name"`
-				Slug       string `json:"slug"`
-				UUID       string `json:"uuid"`
-				IsPrivate  bool   `json:"is_private"`
-				IsArchived bool   `json:"is_archived"`
+				Name       string    `json:"name"`
+				Slug       string    `json:"slug"`
+				UUID       string    `json:"uuid"`
+				IsPrivate  bool      `json:"is_private"`
+				IsArchived bool      `json:"is_archived"`
+				UpdatedOn  time.Time `json:"updated_on"`
 				Mainbranch struct {
 					Name string `json:"name"`
 				} `json:"mainbranch"`
@@ -818,6 +819,7 @@ func listReposForProject(parms ParamsProjectBitbucket, projectKey string) (int, 
 			if repo.IsArchived {
 				loggers.Debugf("→ repo %s/%s: skipped (archived)", projectKey, repo.Slug)
 				archivedCount++
+				utils.RecordNotCounted(utils.NotCountedArchived, projectKey, repo.Slug, repo.UpdatedOn)
 				continue
 			}
 			bbRepo := bitbucket.Repository{
@@ -878,6 +880,7 @@ func listRepos(parms ParamsProjectBitbucket, projectKey string, reposRes *bitbuc
 			if isEmpty {
 				loggers.Debugf("→ repo %s/%s: skipped (empty)", projectKey, repo.Slug)
 				emptyOrArchivedCount++
+				utils.RecordNotCounted(utils.NotCountedEmpty, projectKey, repo.Slug, time.Time{})
 				continue
 			}
 			loggers.Debugf("→ repo %s/%s: analyzing", projectKey, repo.Slug)
@@ -908,6 +911,7 @@ func listRepos(parms ParamsProjectBitbucket, projectKey string, reposRes *bitbuc
 			if isEmpty {
 				loggers.Infof(" - Skipping analysis for Repo %s , it is empty", repo.Slug)
 				emptyOrArchivedCount++
+				utils.RecordNotCounted(utils.NotCountedEmpty, projectKey, repo.Slug, time.Time{})
 				continue
 			}
 

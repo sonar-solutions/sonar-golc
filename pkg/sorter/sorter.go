@@ -7,7 +7,9 @@ import (
 )
 
 type Result struct {
-	Name       string
+	Name string
+	// Language is set on a file's result only; a language's result is named after it.
+	Language   string
 	Lines      int
 	CodeLines  int
 	BlankLines int

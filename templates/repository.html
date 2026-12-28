@@ -1,0 +1,356 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <title>{{.Repository}} - GoLC results</title>
+    {{template "head"}}
+    <style>
+      h1 { font-size:22px; margin-bottom:18px; overflow-wrap:anywhere; }
+      h1 small { font-size:13px; font-weight:400; color:var(--muted); margin-left:6px; }
+      .figures { display:grid; grid-template-columns:1.7fr repeat(4,1fr); gap:12px; }
+      .figures .tile .n { font-size:20px; }
+      .left { list-style:none; margin:0; padding:0; flex:1; }
+      .left li { display:flex; flex-wrap:wrap; justify-content:space-between; gap:4px 16px; padding:2px 0; }
+      .row { display:grid; grid-template-columns:104px minmax(150px,1.5fr) minmax(90px,.8fr) minmax(50px,.8fr) 76px 92px 66px; gap:12px; align-items:center;
+             min-height:40px; border-top:1px solid var(--line); font-variant-numeric:tabular-nums; }
+      .row > b, .row > em, .row > .r { text-align:right; }
+      .row b { font-weight:600; }
+      .row.heads { border-top:0; border-bottom:1px solid var(--border); min-height:32px; font-size:12px; font-weight:600; color:var(--muted); }
+      .row.heads + .row, #tree > .row:first-child { border-top:0; }
+      .row.whole { background:#f3f7fa; }
+      .row.whole .folder { font-weight:600; }
+      .row.whole small { font-weight:400; color:var(--muted); }
+      .row.opens { cursor:pointer; }
+      .row.opens:hover { background:#f3f7fa; }
+      .row.rest { color:var(--muted); min-height:34px; }
+      .row.rest b { font-weight:400; }
+      .row.out > :not(.state) { opacity:.55; }
+      .row.out .track i { background:var(--off); }
+      .state { display:flex; align-items:center; gap:8px; font-size:12px; color:var(--muted); white-space:nowrap; }
+      .out .state span { font-weight:600; color:var(--text); }
+      .folder { display:flex; align-items:center; min-width:0; padding-left:calc(var(--depth,0)*22px); }
+      .folder > span, .folder > button { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+      .folder > button { border:0; background:none; padding:0; color:inherit; cursor:pointer; }
+      .folder svg { flex:none; }
+      .chevron { width:18px; height:12px; color:var(--link); }
+      .chevron.open { transform:rotate(90deg); }
+      .icon { width:18px; height:15px; fill:#7fb4d6; margin-right:8px; }
+      .mostly { color:var(--muted); font-size:13px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+      mark { background:#d9ecf7; color:inherit; border-radius:3px; }
+      .back { margin:2px 0 12px; }
+      .back .btn { color:var(--link); }
+      @media (max-width:900px) {
+        .figures { grid-template-columns:1fr 1fr; }
+        .figures .hero { grid-column:1/-1; }
+        .row { grid-template-columns:36px minmax(0,1fr) 66px 54px; gap:8px; }
+        .row > .mostly, .row > .track, .row > :last-child, .row > .bar, .state span { display:none; }
+        .row.heads { font-size:11px; }
+      }
+    </style>
+  </head>
+  <body>
+    {{template "nav"}}
+    <div class="page">
+      <aside aria-labelledby="languagesTitle">
+        <h2 id="languagesTitle">Languages</h2>
+        <p>Switch off to leave out of this repo’s total</p>
+        {{range $i, $lang := .CountedLanguages}}{{if lt $i 18}}{{template "repoLanguage" $lang}}{{end}}{{end}}
+        {{if gt (len .CountedLanguages) 18}}
+        <details>
+          <summary>Show {{plural (add (len .CountedLanguages) -18) "more language"}}</summary>
+          {{range $i, $lang := .CountedLanguages}}{{if ge $i 18}}{{template "repoLanguage" $lang}}{{end}}{{end}}
+        </details>
+        {{end}}
+        {{with .LeftOutLanguages}}
+        <div class="group">
+          <h3>Left out of this repo</h3>
+          {{range .}}{{template "repoLanguage" .}}{{end}}
+        </div>
+        {{end}}
+        {{with .LeftOutEverywhere}}
+        <div class="group">
+          <h3>Not counted in any repo. <a href="/">Change it on the results page</a></h3>
+          {{range .}}{{template "repoLanguage" .}}{{end}}
+        </div>
+        {{end}}
+      </aside>
+
+      <main>
+        <h1>{{.Repository}} <small>{{with .Organization}}{{.}} / {{end}}{{.MainBranch}}</small></h1>
+        <div class="figures">
+          <div class="hero">
+            <div class="muted small">Code lines</div>
+            <div class="big">{{.TotalCodeLinesF}}</div>
+            <div class="muted small">{{if .Deselected}}Left out of every total{{else if .Folders}}{{lines .FoldersCodeLines}} of {{lines .FullCodeLines}} left out{{else}}{{share .ShareOfTotal}} of everything counted{{end}}</div>
+          </div>
+          <div class="tile"><div class="muted small">Comments</div><div class="n">{{.TotalCommentsF}}</div></div>
+          <div class="tile"><div class="muted small">Blank lines</div><div class="n">{{.TotalBlankLinesF}}</div></div>
+          <div class="tile"><div class="muted small">All lines</div><div class="n">{{.TotalLinesF}}</div></div>
+          <div class="tile"><div class="muted small">Files</div><div class="n">{{comma .TotalFiles}}</div></div>
+        </div>
+
+        {{if .Deselected}}
+        <div class="banner"><span><b>This repository is left out</b> of every total and report.</span><button type="button" class="link" id="countRepository">Count it again</button></div>
+        {{else if .Folders}}
+        <div class="banner">
+          {{if eq (len .Folders) 1}}{{range .Folders}}<span><b>Left out:</b> <code>{{.}}</code>, {{lines $.FoldersCodeLines}} lines</span><button type="button" class="link put-back" value="{{.}}">Put back</button>{{end}}
+          {{else}}<ul class="left"><li><b>Left out: {{plural (len .Folders) "folder"}}, {{lines .FoldersCodeLines}} lines</b></li>
+            {{range .Folders}}<li><code>{{.}}</code><button type="button" class="link put-back" value="{{.}}" aria-label="Put back {{.}}">Put back</button></li>{{end}}</ul>{{end}}
+        </div>
+        {{end}}
+
+        <section class="card">
+          <header>
+            <h2>Folders in {{.Repository}}</h2>
+            <span class="muted small">Click a row to open it. Use the switch to leave it out.</span>
+            <input type="search" class="find" id="findFolder" placeholder="Find a folder in this repo" aria-label="Find a folder in this repo">
+          </header>
+          <div class="back"><a class="btn" href="/">&lsaquo; All repositories</a></div>
+          <div class="row heads"><span>In total?</span><span>Folder</span><span class="mostly">Mostly</span><span class="bar"></span><span class="r">Code lines</span><span class="r">Share of repo</span><span class="r">Files</span></div>
+          <div id="tree"></div>
+        </section>
+
+        {{if .OtherBranches}}
+        <section class="card">
+          <header><h2>Other branches</h2></header>
+          <div class="scroll">
+            <table>
+              <thead><tr><th>Branch</th><th class="num">Code lines</th><th class="num">Comments</th><th class="num">Blank lines</th><th class="num">All lines</th></tr></thead>
+              <tbody>{{range .OtherBranches}}<tr><td>{{.Branch}}</td><td class="num"><b>{{.CodeLinesF}}</b></td><td class="num">{{.CommentsF}}</td><td class="num">{{.BlankLinesF}}</td><td class="num">{{.LinesF}}</td></tr>{{end}}</tbody>
+            </table>
+          </div>
+        </section>
+        {{end}}
+      </main>
+    </div>
+
+    {{template "common-js"}}
+    <script>
+      const repoKey = {{.RepoKey}};
+      const repoLeftOut = {{.Deselected}};
+      const tree = {{.Tree}};
+      const reload = () => window.location.reload();
+
+      document.querySelectorAll('.repo-lang-toggle').forEach(box => {
+        box.addEventListener('change', () => applyChange('/api/repo-languages',
+          {Key: repoKey, Language: box.value, Counted: box.checked}, () => { box.checked = !box.checked; }, reload));
+      });
+
+      function changeFolder(folder, counted, undo) {
+        applyChange('/api/repo-folders', {Key: repoKey, Folder: folder, Counted: counted}, undo, reload);
+      }
+      document.querySelectorAll('.put-back').forEach(button => {
+        button.addEventListener('click', () => changeFolder(button.value, true, () => {}));
+      });
+
+      const countRepository = document.getElementById('countRepository');
+      if (countRepository) {
+        countRepository.addEventListener('click', async () => {
+          try {
+            const others = (await (await fetchOK('/api/deselected')).json()).map(r => r.Key).filter(key => key !== repoKey);
+            applyChange('/api/deselected', {Keys: others}, () => {}, reload);
+          } catch (err) {
+            showStatus('Could not apply: ' + (err.message || err), true);
+          }
+        });
+      }
+
+      // ─── Folder tree ────────────────────────────────────────────────────────
+      // Nodes come from the server with short names: n name, c code lines, f files,
+      // l languages, x left out, xc and xf what is left out further down, d folders.
+      const FIRST = 8;     // folders shown when one is opened
+      const STEP = 50;     // folders added by "N smaller folders"
+      const MAX_FOUND = 100;
+      const STATE_KEY = 'golc.folders.' + repoKey;
+      const treeElement = document.getElementById('tree');
+      const findFolder = document.getElementById('findFolder');
+
+      let open = new Set();          // paths of the open folders
+      const visible = new Map();     // how many folders are listed under a path, when more than FIRST
+      try {
+        const saved = JSON.parse(sessionStorage.getItem(STATE_KEY) || 'null');
+        if (saved) {
+          open = new Set(saved.open);
+          saved.visible.forEach(([path, count]) => visible.set(path, count));
+        } else if (tree.d && tree.d[0].d) {
+          open.add(tree.d[0].n);
+        }
+      } catch (e) { /* storage unavailable: the tree starts closed */ }
+      function saveTree() {
+        try {
+          sessionStorage.setItem(STATE_KEY, JSON.stringify({open: Array.from(open), visible: Array.from(visible)}));
+        } catch (e) { /* as above */ }
+      }
+
+      const SVG = 'http://www.w3.org/2000/svg';
+      function icon(className, viewBox, path, stroke) {
+        const svg = document.createElementNS(SVG, 'svg');
+        svg.setAttribute('class', className);
+        svg.setAttribute('viewBox', viewBox);
+        svg.setAttribute('aria-hidden', 'true');
+        const p = document.createElementNS(SVG, 'path');
+        p.setAttribute('d', path);
+        if (stroke) { p.setAttribute('fill', 'none'); p.setAttribute('stroke', 'currentColor'); p.setAttribute('stroke-width', '2'); }
+        svg.append(p);
+        return svg;
+      }
+      const folderIcon = () => icon('icon', '0 0 20 16', 'M1 3a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2z');
+      const chevron = isOpen => icon('chevron' + (isOpen ? ' open' : ''), '0 0 12 12', 'M4 2l4 4-4 4', true);
+
+      function el(tag, className, ...content) {
+        const e = document.createElement(tag);
+        if (className) e.className = className;
+        e.append(...content);
+        return e;
+      }
+
+      // Written the way the server writes them: 17.45M, 832.
+      function lines(n) {
+        for (const [size, unit] of [[1e6, 'M'], [1e3, 'K']]) {
+          if (n >= size) return (n / size).toFixed(2) + unit;
+        }
+        return String(n);
+      }
+      function share(n) {
+        const pct = tree.c ? 100 * n / tree.c : 0;
+        return pct > 0 && pct < 0.1 ? '<0.1%' : pct.toFixed(1) + '%';
+      }
+      const count = (n, noun) => n.toLocaleString('en-US') + ' ' + noun + (n === 1 ? '' : 's');
+
+      function figures(code, files, languages) {
+        const bar = el('i');
+        bar.style.width = (tree.c ? 100 * code / tree.c : 0).toFixed(2) + '%';
+        return [el('span', 'mostly', (languages || []).join(', ') || '–'), el('span', 'track', bar),
+          el('b', '', lines(code)), el('em', '', share(code)), el('em', '', files.toLocaleString('en-US'))];
+      }
+
+      // One folder's row. label is what names it: its own name, or its path in a search.
+      function folderRow(node, path, depth, outside, label) {
+        const out = outside || node.x;
+        const box = el('input', 'sw');
+        box.type = 'checkbox';
+        box.setAttribute('role', 'switch');
+        box.checked = !out && !repoLeftOut;
+        box.disabled = outside || repoLeftOut;
+        box.setAttribute('aria-label', 'Count ' + path);
+        if (outside) box.title = 'Inside a folder that is left out';
+        box.addEventListener('click', event => event.stopPropagation());
+        box.addEventListener('change', () => changeFolder(path, box.checked, () => { box.checked = !box.checked; }));
+        const partly = !out && (node.xc || node.xf);
+        const state = el('span', 'state', box, el('span', '', out || repoLeftOut ? 'Left out' : partly ? 'Partly' : 'Counted'));
+
+        const opens = !label && node.d;
+        const isOpen = opens && open.has(path);
+        const name = el(opens ? 'button' : 'span', '', label || node.n);
+        const folder = el('span', 'folder', opens ? chevron(isOpen) : icon('chevron', '0 0 12 12', ''), folderIcon(), name);
+        folder.style.setProperty('--depth', depth);
+        folder.title = path;
+
+        const row = el('div', 'row' + (out || repoLeftOut ? ' out' : '') + (opens ? ' opens' : ''), state, folder,
+          ...figures(out ? node.c : node.c - (node.xc || 0), out ? node.f : node.f - (node.xf || 0), node.l));
+        if (opens) {
+          name.type = 'button';
+          name.setAttribute('aria-expanded', String(Boolean(isOpen)));
+          row.addEventListener('click', () => {
+            const focused = document.activeElement === name;
+            if (isOpen) open.delete(path); else open.add(path);
+            saveTree();
+            renderTree();
+            if (focused) {
+              const again = treeElement.querySelector('[data-path="' + CSS.escape(path) + '"] button');
+              if (again) again.focus();
+            }
+          });
+        }
+        row.dataset.path = path;
+        return row;
+      }
+
+      // What is not listed on its own: the smaller folders, or the files directly in one.
+      function restRow(text, code, files, depth, onClick) {
+        const name = el(onClick ? 'button' : 'span', '', text);
+        const folder = el('span', 'folder', onClick ? chevron(false) : icon('chevron', '0 0 12 12', ''), name);
+        folder.style.setProperty('--depth', depth);
+        const row = el('div', 'row rest' + (onClick ? ' opens' : ''), el('span', 'state'), folder, ...figures(code, files));
+        if (onClick) {
+          name.type = 'button';
+          row.addEventListener('click', onClick);
+        }
+        return row;
+      }
+
+      const sum = (nodes, field) => nodes.reduce((total, node) => total + node[field], 0);
+
+      function appendFolders(rows, node, path, depth, outside) {
+        const folders = node.d || [];
+        // A single leftover folder is listed rather than announced.
+        const limit = visible.get(path) || FIRST;
+        const listed = folders.length <= limit + 1 ? folders : folders.slice(0, limit);
+        listed.forEach(child => {
+          const childPath = path ? path + '/' + child.n : child.n;
+          rows.push(folderRow(child, childPath, depth, outside));
+          if (child.d && open.has(childPath)) appendFolders(rows, child, childPath, depth + 1, outside || child.x);
+        });
+        const rest = folders.slice(listed.length);
+        if (rest.length) {
+          rows.push(restRow(count(rest.length, 'smaller folder'), sum(rest, 'c'), sum(rest, 'f'), depth, () => {
+            visible.set(path, limit + STEP);
+            saveTree();
+            renderTree();
+          }));
+        }
+        const files = node.f - sum(folders, 'f');
+        if (files) rows.push(restRow(count(files, 'file') + ' directly in ' + node.n, node.c - sum(folders, 'c'), files, depth));
+      }
+
+      function findFolders(wanted) {
+        const found = [];
+        (function walk(node, path, outside) {
+          (node.d || []).forEach(child => {
+            const childPath = path ? path + '/' + child.n : child.n;
+            if (child.n.toLowerCase().includes(wanted) || (wanted.includes('/') && childPath.toLowerCase().includes(wanted))) {
+              found.push({node: child, path: childPath, outside: outside});
+            }
+            walk(child, childPath, outside || child.x);
+          });
+        })(tree, '', false);
+        return found.sort((a, b) => b.node.c - a.node.c);
+      }
+
+      function marked(path, wanted) {
+        const at = path.toLowerCase().lastIndexOf(wanted);
+        const span = el('span', '', path.slice(0, at), el('mark', '', path.slice(at, at + wanted.length)), path.slice(at + wanted.length));
+        return span;
+      }
+
+      function renderTree() {
+        const rows = [];
+        const wanted = findFolder.value.trim().replace(/^\/+|\/+$/g, '').toLowerCase();
+        if (wanted) {
+          const found = findFolders(wanted);
+          found.slice(0, MAX_FOUND).forEach(f => rows.push(folderRow(f.node, f.path, 0, f.outside, marked(f.path, wanted))));
+          if (!found.length) rows.push(el('p', 'muted', 'No folder matches.'));
+          if (found.length > MAX_FOUND) rows.push(el('p', 'muted', count(found.length - MAX_FOUND, 'more folder') + '. Type more to narrow it down.'));
+        } else {
+          const folder = el('span', 'folder', folderIcon(), el('span', '', tree.n, ' ', el('small', '', 'whole repository')));
+          rows.push(el('div', 'row whole' + (repoLeftOut ? ' out' : ''), el('span', 'state'), folder,
+            ...figures(tree.c - (tree.xc || 0), tree.f - (tree.xf || 0), tree.l)));
+          appendFolders(rows, tree, '', 1, false);
+        }
+        treeElement.replaceChildren(...rows);
+      }
+
+      findFolder.addEventListener('input', renderTree);
+      renderTree();
+    </script>
+  </body>
+</html>
+
+{{define "repoLanguage"}}
+        <label class="lang{{if .Excluded}} off{{end}}" title="{{if .Reselects}}Switch on to count {{.Language}} and select {{.Reselects}} again{{else}}{{.Language}}: {{comma .CodeLines}} lines in {{plural .Files "file"}}{{end}}">
+          <input type="checkbox" autocomplete="off" class="sw repo-lang-toggle" role="switch" value="{{.Language}}" aria-label="Count {{.Language}} in this repository"{{if not .Excluded}} checked{{end}}{{if .Everywhere}} disabled{{end}}>
+          <span class="name">{{.Language}}</span>
+          {{if .Excluded}}<span class="val"><b>{{.CodeLinesF}}</b></span>
+          {{else}}<span class="val"><b>{{.CodeLinesF}}</b><em>{{share .Percentage}}</em></span>
+          <span class="track"><i style="width:{{printf "%.2f" .RelativePct}}%"></i></span>{{end}}
+        </label>
+{{end}}

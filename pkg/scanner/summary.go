@@ -8,7 +8,9 @@ type LanguageResult struct {
 }
 
 type FileResult struct {
-	Path       string
+	Path string
+	// Language is the name the by-language report counts the file under.
+	Language   string
 	Lines      int
 	CodeLines  int
 	BlankLines int
@@ -51,6 +53,7 @@ func (sc *Scanner) Summary(results []scanResult) *Summary {
 
 		summary.Files = append(summary.Files, FileResult{
 			Path:       result.Metadata.FilePath,
+			Language:   language,
 			Lines:      result.Lines,
 			CodeLines:  result.CodeLines,
 			BlankLines: result.BlankLines,

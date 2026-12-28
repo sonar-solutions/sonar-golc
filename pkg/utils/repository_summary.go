@@ -120,6 +120,10 @@ type RepositoryData struct {
 	// each one's code lines - some have none, e.g. files holding only comments. Page-only.
 	Languages     []string       `json:"-"`
 	LanguageLines map[string]int `json:"-"`
+	// FoldersLeftOut are the folders its figures leave out, and FoldersLeftOutCodeLines
+	// the code lines they would add.
+	FoldersLeftOut          []string `json:"FoldersLeftOut,omitempty"`
+	FoldersLeftOutCodeLines int      `json:"FoldersLeftOutCodeLines,omitempty"`
 	// Deselected marks a row excluded from the totals. Set only on the results page's
 	// table view, where counted and deselected rows are interleaved so a deselected
 	// repository keeps its ranked position.

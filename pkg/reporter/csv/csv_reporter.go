@@ -76,9 +76,8 @@ func (c CsvReporter) GenerateReportByFile(summary *sorter.SortedSummary) error {
 	}
 
 	for _, r := range summary.Results {
-		cleanedName := utils.CleanFileName(r.Name)
 		csvReport.Results = append(csvReport.Results.([]fileResult), fileResult{
-			File:       cleanedName,
+			File:       r.Name,
 			Lines:      r.Lines,
 			BlankLines: r.BlankLines,
 			Comments:   r.Comments,

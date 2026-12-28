@@ -203,27 +203,77 @@ func ReadRepositoryDataWith(baseResultsDir string, excluded LanguageExclusion) (
 	return repositories, nil
 }
 
+// fileTotals are the figures at the top of a by-file result.
+type fileTotals struct {
+	TotalLines      int
+	TotalBlankLines int
+	TotalComments   int
+	TotalCodeLines  int
+}
+
+// readFileTotals reads a by-file result's totals without the files that follow them. Those
+// can run to hundreds of megabytes over a large organization, and the results page reads
+// every repository's totals again on each change to the selection.
+func readFileTotals(path string) (fileTotals, error) {
+	var totals fileTotals
+	file, err := os.Open(path)
+	if err != nil {
+		return totals, err
+	}
+	defer file.Close()
+
+	fields := map[string]*int{
+		"TotalLines":      &totals.TotalLines,
+		"TotalBlankLines": &totals.TotalBlankLines,
+		"TotalComments":   &totals.TotalComments,
+		"TotalCodeLines":  &totals.TotalCodeLines,
+	}
+	decoder := json.NewDecoder(file)
+	if _, err := decoder.Token(); err != nil { // the opening brace
+		return totals, err
+	}
+	for len(fields) > 0 && decoder.More() {
+		name, err := decoder.Token()
+		if err != nil {
+			return totals, err
+		}
+		key, _ := name.(string)
+		target, wanted := fields[key]
+		if !wanted {
+			var skipped json.RawMessage
+			if err := decoder.Decode(&skipped); err != nil {
+				return totals, err
+			}
+			continue
+		}
+		if err := decoder.Decode(target); err != nil {
+			return totals, err
+		}
+		delete(fields, key)
+	}
+	return totals, nil
+}
+
 // readRepository builds one repository's row from its result documents, reporting ok=false
 // when they cannot be read.
 func readRepository(baseResultsDir string, spec PlatformSpec, branch ProjectBranch, excluded LanguageExclusion) (RepositoryData, bool) {
-	fileData, err := os.ReadFile(spec.ByFilePath(baseResultsDir, branch))
+	report, err := readFileTotals(spec.ByFilePath(baseResultsDir, branch))
 	if err != nil {
-		return RepositoryData{}, false
-	}
-
-	var report struct {
-		TotalLines      int `json:"TotalLines"`
-		TotalBlankLines int `json:"TotalBlankLines"`
-		TotalComments   int `json:"TotalComments"`
-		TotalCodeLines  int `json:"TotalCodeLines"`
-	}
-	if err := json.Unmarshal(fileData, &report); err != nil {
 		return RepositoryData{}, false
 	}
 
 	// The repository counts under the global set plus its own exclusions.
 	key := spec.DeselectionKey(branch)
 	scoped := excluded.ForRepo(key)
+
+	// What the repository leaves out by folder comes off every figure first, as if those
+	// files had not been scanned; the languages held out of the total come off after.
+	cut := scoped.Folders()
+	cutTotal := cut.Total()
+	report.TotalLines -= cutTotal.Lines
+	report.TotalBlankLines -= cutTotal.BlankLines
+	report.TotalComments -= cutTotal.Comments
+	report.TotalCodeLines -= cutTotal.CodeLines
 
 	// The per-language document answers three questions from one parse: how much of the
 	// total is the languages held out of it, which languages are the largest, and which
@@ -237,6 +287,9 @@ func readRepository(baseResultsDir string, spec PlatformSpec, branch ProjectBran
 			Results []LanguageShare `json:"Results"`
 		}
 		if json.Unmarshal(langData, &byLang) == nil {
+			for i := range byLang.Results {
+				byLang.Results[i].CodeLines -= cut.CodeLines(byLang.Results[i].Language)
+			}
 			for _, r := range byLang.Results {
 				if scoped.Excludes(r.Language) {
 					codeLines -= r.CodeLines
@@ -277,5 +330,8 @@ func readRepository(baseResultsDir string, spec PlatformSpec, branch ProjectBran
 		LanguageChips: chips,
 		Languages:     languages,
 		LanguageLines: lines,
+
+		FoldersLeftOut:          cut.Folders,
+		FoldersLeftOutCodeLines: cut.CountedCodeLines(scoped),
 	}, true
 }

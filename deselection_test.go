@@ -8,7 +8,6 @@ import (
 	"bytes"
 	"compress/zlib"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -161,21 +160,14 @@ func tablePageData(platform string, all []RepositoryData, deselectedKeys ...stri
 		set[k] = true
 	}
 	kept, removed := partitionDeselected(all, set)
-	keys := make([]string, 0, len(removed))
-	for _, r := range removed {
-		keys = append(keys, r.Key)
-	}
 	return PageData{
 		Platform:            platform,
 		Repositories:        kept,
 		Deselected:          removed,
 		TableRows:           buildTableRows(all, set),
-		DeselectedKeys:      keys,
 		DeselectedCount:     len(removed),
 		ScannedRepositories: len(all),
-		TopLanguagesShown:   utils.TopLanguagesShown,
 		SelectionActive:     len(removed) > 0,
-		SelectionLabel:      selectionLabel(len(removed), utils.DefaultLanguageExclusion(), nil),
 	}
 }
 
@@ -860,43 +852,53 @@ func TestPageLanguagesIgnoreStaleAggregateWhenFiltered(t *testing.T) {
 	}
 }
 
-func TestReportsDropdownOffersBothVariantsWhenFiltered(t *testing.T) {
-	out := renderTemplate(t, PageData{
-		Platform:            "github",
-		Repositories:        []RepositoryData{{Number: 1, Key: "acme__keep__main", Repository: repoKeep, Branch: branchMain}},
-		Deselected:          []RepositoryData{{Number: 1, Key: "acme__drop__main", Repository: repoDrop, Branch: branchMain}},
-		DeselectedKeys:      []string{"acme__drop__main"},
-		DeselectedCount:     1,
-		ScannedRepositories: 2,
-		SelectionActive:     true,
-		SelectionLabel:      selectionLabel(1, utils.DefaultLanguageExclusion(), nil),
-	})
-	for _, want := range []string{
-		"/reports/global-report.pdf",
-		"/reports/global-report-customized.pdf",
-		"/reports/repository-summary-customized.csv",
-		"Full scan",
-		"Current selection",
-	} {
-		if !strings.Contains(out, want) {
-			t.Errorf("dropdown missing %q", want)
-		}
+// There is one PDF button. It always asks for the report of what is on the page, which the
+// server answers with the full scan while nothing is left out.
+func TestNavigationOffersOnePDFAndTheZip(t *testing.T) {
+	setupResultsFixture(t)
+	detail, err := getRepositoryDetailData(repoKeep, branchMain)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if strings.Contains(out, "repository-summary.pdf") || strings.Contains(out, "repository-summary-customized.pdf") ||
-		strings.Contains(out, "Repository Summary PDF") {
-		t.Error("the Reports menu should no longer offer a repository summary PDF")
+	for name, out := range map[string]string{
+		"results page":    renderTemplate(t, tablePageData("github", nil)),
+		"repository page": renderPage(t, "repository.html", detail),
+	} {
+		if n := strings.Count(out, `href="/reports/`); n != 1 {
+			t.Errorf("%s links to %d reports, want one", name, n)
+		}
+		for _, want := range []string{`href="/reports/` + reportGlobalCustomized + `"`, "Download PDF", `href="/download"`, "Download full results (.zip)"} {
+			if !strings.Contains(out, want) {
+				t.Errorf("%s missing %q", name, want)
+			}
+		}
+		if strings.Contains(out, "apiButton") {
+			t.Errorf("%s still offers the API reference", name)
+		}
 	}
 }
 
-func TestReportsDropdownOffersOnlyOriginalWhenUnfiltered(t *testing.T) {
-	out := renderTemplate(t, tablePageData("github", []RepositoryData{
-		{Key: "acme__keep__main", Repository: repoKeep, Branch: branchMain},
-	}))
-	if strings.Contains(out, "-customized.pdf") {
-		t.Error("customized report links should not be offered when nothing is deselected")
+// The page builds the archive first and then downloads that same one.
+func TestZipIsPreparedThenServed(t *testing.T) {
+	setupResultsFixture(t)
+	get := func(target string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		zipResults(rec, httptest.NewRequest(http.MethodGet, target, nil))
+		return rec
 	}
-	if !strings.Contains(out, "/reports/global-report.pdf") {
-		t.Error("the full-scan report must always be offered")
+	if rec := get("/download?prepare=1"); rec.Code != http.StatusNoContent || rec.Body.Len() != 0 {
+		t.Fatalf("prepare: status %d with %d bytes, want 204 and none", rec.Code, rec.Body.Len())
+	}
+	built, err := os.Stat(resultsZipFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := get("/download?ready=1")
+	if rec.Code != http.StatusOK || int64(rec.Body.Len()) != built.Size() {
+		t.Errorf("ready: status %d with %d bytes, want 200 and %d", rec.Code, rec.Body.Len(), built.Size())
+	}
+	if after, _ := os.Stat(resultsZipFile); !after.ModTime().Equal(built.ModTime()) {
+		t.Error("serving the archive should not build it again")
 	}
 }
 
@@ -925,8 +927,8 @@ func TestRepositoryTableShowsTopLanguages(t *testing.T) {
 	}
 
 	out := renderTemplate(t, pd)
-	if !strings.Contains(out, "Top Languages") {
-		t.Error("repository table should have a Top Languages column")
+	if !strings.Contains(out, "Top languages") {
+		t.Error("repository table should have a Top languages column")
 	}
 	if !strings.Contains(out, `data-column="language"`) {
 		t.Error("the Top Languages column should be sortable")
@@ -970,7 +972,7 @@ func TestDeselectedRowKeepsItsPosition(t *testing.T) {
 
 	// Numbering skips the deselected row rather than renumbering around it, which is what
 	// the em dash in its row column stands for.
-	nums := regexp.MustCompile(`<td class="row-num">([^<]*)</td>`).FindAllStringSubmatch(body, -1)
+	nums := regexp.MustCompile(`<td class="row-num muted">([^<]*)</td>`).FindAllStringSubmatch(body, -1)
 	gotNums := make([]string, 0, len(nums))
 	for _, m := range nums {
 		gotNums = append(gotNums, m[1])
@@ -984,7 +986,7 @@ func TestDeselectedRowKeepsItsPosition(t *testing.T) {
 	}
 
 	// And it is still the deselected one, muted and re-selectable.
-	if !strings.Contains(body, "deselected-row") || strings.Count(body, "checked") != 2 {
+	if !strings.Contains(body, `class="left-out"`) || strings.Count(body, " checked") != 2 {
 		t.Errorf("expected one unchecked deselected row and two checked rows; body=%q", body)
 	}
 }
@@ -995,61 +997,20 @@ func TestRepositoryTableShowsDashWhenLanguagesUnknown(t *testing.T) {
 	out := renderTemplate(t, tablePageData("github", []RepositoryData{
 		{Key: "acme__nolang__main", Repository: "nolang", Branch: branchMain},
 	}))
-	if !strings.Contains(out, `class="top-languages"><span class="text-muted">&mdash;</span>`) {
+	if !strings.Contains(out, `class="langs"><span class="muted">&mdash;</span>`) {
 		t.Error("a repository with no language data should render an em dash")
 	}
 }
 
 func TestRepositoryTableColumnCountsLineUp(t *testing.T) {
-	// The totals row spans the table with a colspan, so adding a column without
-	// adjusting it would silently misalign every figure in the footer.
 	out := renderTemplate(t, tablePageData("github", []RepositoryData{
 		{Key: "acme__keep__main", Repository: repoKeep, Branch: branchMain},
 	}))
-
-	section := out[strings.Index(out, `<tbody id="repositoryTableBody">`):]
-	header := out[strings.Index(out, `<thead class="table-dark">`):strings.Index(out, `<tbody id="repositoryTableBody">`)]
-
-	headerCells := strings.Count(header, "<th ")
-	footer := section[strings.Index(section, `<tr id="totalsRow">`):]
-	footer = footer[:strings.Index(footer, "</tr>")]
-
-	footerCells := strings.Count(footer, "<td")
-	spanned := 0
-	for _, m := range regexp.MustCompile(`colspan="(\d+)"`).FindAllStringSubmatch(footer, -1) {
-		n := 0
-		fmt.Sscanf(m[1], "%d", &n)
-		spanned += n - 1 // the cell itself is already counted
-	}
-
-	if headerCells != footerCells+spanned {
-		t.Errorf("footer spans %d columns but the header has %d", footerCells+spanned, headerCells)
-	}
-
-	// Code Lines follows Top Languages and Lines closes the row, in the header, the rows
-	// and the totals alike.
-	order := func(text string, marks ...string) bool {
-		last := -1
-		for _, m := range marks {
-			i := strings.Index(text, m)
-			if i <= last {
-				return false
-			}
-			last = i
-		}
-		return true
-	}
-	if !order(header, `data-column="language"`, `data-column="codelines"`, `data-column="blanklines"`, `data-column="comments"`, `data-column="lines"`) {
-		t.Error("header columns are not Top Languages, Code Lines, Blank Lines, Comments, Lines")
-	}
-	if !order(footer, `id="totalCodeLines"`, `id="totalBlankLines"`, `id="totalComments"`, `id="totalLines"`) {
-		t.Error("totals row does not follow the header's column order")
-	}
-	row := section[:strings.Index(section, "</tr>")]
-	afterLanguages := row[strings.Index(row, `class="top-languages"`):]
-	afterLanguages = afterLanguages[strings.Index(afterLanguages, "</td>")+len("</td>"):]
-	if !strings.HasPrefix(strings.TrimSpace(afterLanguages), "<td><strong>") {
-		t.Error("a repository row should put the bold Code Lines right after Top Languages")
+	header := out[strings.Index(out, "<thead>"):strings.Index(out, `<tbody id="repositoryTableBody">`)]
+	row := out[strings.Index(out, `<tbody id="repositoryTableBody">`):]
+	row = row[:strings.Index(row, "</tr>")]
+	if columns, cells := strings.Count(header, "<th>")+strings.Count(header, "<th "), strings.Count(row, "<td"); columns != cells {
+		t.Errorf("the header has %d columns and a row %d cells", columns, cells)
 	}
 }
 
@@ -1087,24 +1048,22 @@ func TestRepositoryTableRendersSelectionControls(t *testing.T) {
 		{Key: "acme__keep__main", Repository: repoKeep, Branch: branchMain, CodeLines: 1000, CodeLinesF: "1.00K"},
 		{Key: "acme__drop__main", Repository: repoDrop, Branch: branchMain, CodeLines: 250, CodeLinesF: "250"},
 	}, "acme__drop__main")
-	pd.DeselectedCodeLines = "250"
-	pd.RawTotalLinesOfCode = rawTotalLOC
+	pd.LeftOut = buildLeftOutView(pd.TableRows, nil, utils.DefaultLanguageExclusion(), 1250)
 	out := renderTemplate(t, pd)
 
 	// No Apply button: a checkbox applies as soon as it changes.
-	for _, gone := range []string{`id="btnApplySelection"`, `id="btnSelectAll"`, "Apply selection"} {
-		if strings.Contains(out, gone) {
-			t.Errorf("rendered page still has %q", gone)
-		}
+	if strings.Contains(out, "Apply selection") {
+		t.Error("rendered page still has an Apply button")
 	}
 	for _, want := range []string{
-		"applySelection(currentDeselectedKeys(), () => { box.checked = !box.checked; });",
+		"submitRepositories(() => { box.checked = !box.checked; })",
 		`id="btnResetSelection"`,
-		`id="selectAllCheckbox"`,
-		`class="form-check-input repo-select"`,
+		`id="selectAll"`,
+		`class="repo-select"`,
 		`value="acme__keep__main"`,
 		`value="acme__drop__main"`,
-		"deselected-row",
+		`class="left-out"`,
+		"1 of 2 counted",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("rendered page missing %q", want)
@@ -1112,8 +1071,10 @@ func TestRepositoryTableRendersSelectionControls(t *testing.T) {
 	}
 
 	// The banner has to state both what was removed and the unfiltered total.
-	if !strings.Contains(out, "1.25K") {
-		t.Error("rendered page should show the unfiltered total for comparison")
+	for _, want := range []string{"Left out by you:</b> drop.", "250 lines less than the full scan, which was 1.25K."} {
+		if !strings.Contains(out, want) {
+			t.Errorf("rendered page missing %q", want)
+		}
 	}
 }
 
@@ -1124,10 +1085,10 @@ func TestRepositoryTableOmitsBannerWhenUnfiltered(t *testing.T) {
 			{Number: 1, Key: "acme__keep__main", Repository: repoKeep, Branch: branchMain},
 		},
 	})
-	if strings.Contains(out, "deselected-row") {
+	if strings.Contains(out, `class="left-out"`) {
 		t.Error("no deselected rows should render on an unfiltered page")
 	}
-	if strings.Contains(out, "are excluded from every") {
+	if strings.Contains(out, `id="leftOut"`) {
 		t.Error("the exclusion banner should be omitted on an unfiltered page")
 	}
 }

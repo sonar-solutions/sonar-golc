@@ -29,12 +29,19 @@ var DefaultExcludedLanguages = []string{"JSON", "YAML"}
 // excludes: "why is YAML counted in this one repository?" would be hard to explain in a
 // report. Code that counts one repository's lines takes ForRepo(key), whose Excludes
 // then answers for that repository.
+//
+// A repository can also leave folders out - see FolderCut. They travel with the language
+// selection because every total that takes one needs both, scoped the same way.
 type LanguageExclusion struct {
 	set map[string]bool
 	// perRepo maps a repository key to the languages it excludes beyond the global set.
 	perRepo map[string]map[string]bool
 	// repo is the scoped repository's own set, filled in by ForRepo.
 	repo map[string]bool
+	// perRepoFolders maps a repository key to the folders it leaves out; folders is the
+	// scoped repository's, filled in by ForRepo.
+	perRepoFolders map[string]FolderCut
+	folders        FolderCut
 }
 
 // DefaultLanguageExclusion returns the default selection.
@@ -82,9 +89,10 @@ func (e LanguageExclusion) ExcludesEverywhere(language string) bool {
 }
 
 // ForRepo returns the selection as it applies to one repository: the global set plus the
-// languages that repository excludes of its own.
+// languages that repository excludes of its own, and the folders it leaves out.
 func (e LanguageExclusion) ForRepo(key string) LanguageExclusion {
 	e.repo = e.perRepo[key]
+	e.folders = e.perRepoFolders[key]
 	return e
 }
 
@@ -108,7 +116,8 @@ func (e LanguageExclusion) WithRepoExclusions(byRepo map[string][]string) Langua
 	return e
 }
 
-// WithoutRepos returns the selection without the given repositories' own exclusions.
+// WithoutRepos returns the selection without the given repositories' own exclusions,
+// languages and folders alike.
 // Deselected repositories count nothing, so what they would exclude describes nothing
 // either: a note or a count that includes them would disagree with the section of a
 // report listing the repositories it actually counts.
@@ -119,7 +128,13 @@ func (e LanguageExclusion) WithoutRepos(keys DeselectionSet) LanguageExclusion {
 			delete(byRepo, key)
 		}
 	}
-	return e.WithRepoExclusions(byRepo)
+	folders := e.FolderCuts()
+	for key := range folders {
+		if keys.Contains(key) {
+			delete(folders, key)
+		}
+	}
+	return e.WithRepoExclusions(byRepo).WithFolderCuts(folders)
 }
 
 // RepoExclusions returns each repository's own exclusions, languages sorted.
@@ -154,6 +169,14 @@ func (e LanguageExclusion) Fingerprint() string {
 	for _, key := range keys {
 		parts = append(parts, key, strings.Join(byRepo[key], ","))
 	}
+	folderKeys := make([]string, 0, len(e.perRepoFolders))
+	for key := range e.perRepoFolders {
+		folderKeys = append(folderKeys, key)
+	}
+	sort.Strings(folderKeys)
+	for _, key := range folderKeys {
+		parts = append(parts, "folders", key, strings.Join(e.perRepoFolders[key].Folders, "\x01"))
+	}
 	return strings.Join(parts, "\x00")
 }
 
@@ -173,9 +196,9 @@ func (e LanguageExclusion) Languages() []string {
 }
 
 // IsDefault reports whether the selection is the default one, however it was built: the
-// default global set, and no repository excluding anything of its own.
+// default global set, and no repository excluding a language or folder of its own.
 func (e LanguageExclusion) IsDefault() bool {
-	return e.GlobalIsDefault() && !e.HasRepoExclusions()
+	return e.GlobalIsDefault() && !e.HasRepoExclusions() && !e.HasFolderCuts()
 }
 
 // GlobalIsDefault reports whether the global set is the default one, whatever individual
@@ -192,7 +215,7 @@ func (e LanguageExclusion) GlobalIsDefault() bool {
 // The scanner records only a global set, so a selection with per-repository exclusions
 // never matches either.
 func (e LanguageExclusion) Matches(recorded []string) bool {
-	if recorded == nil || e.HasRepoExclusions() {
+	if recorded == nil || e.HasRepoExclusions() || e.HasFolderCuts() {
 		return false
 	}
 	return strings.Join(NewLanguageExclusion(recorded).Languages(), "\x00") == strings.Join(e.Languages(), "\x00")
@@ -206,7 +229,7 @@ func (e LanguageExclusion) Note() string {
 	} else if n > 1 {
 		note += fmt.Sprintf(" %d repositories also exclude languages of their own.", n)
 	}
-	return note
+	return note + e.folderNote()
 }
 
 // RepoNote is the note for one repository's own page, on a selection scoped with ForRepo:
@@ -278,11 +301,13 @@ func SaveLanguageExclusion(baseResultsDir string, e LanguageExclusion) error {
 }
 
 // LoadLanguageExclusion reads the selection for a base Results directory, per-repository
-// exclusions included. A missing or unreadable file yields the defaults, so a result set
+// languages and folders included. A missing or unreadable file yields the defaults, so a result set
 // that predates this feature - or one the user never touched - reports exactly what it
 // always did.
 func LoadLanguageExclusion(baseResultsDir string) LanguageExclusion {
-	return loadGlobalExclusion(baseResultsDir).WithRepoExclusions(loadRepoExclusions(baseResultsDir))
+	return loadGlobalExclusion(baseResultsDir).
+		WithRepoExclusions(loadRepoExclusions(baseResultsDir)).
+		WithFolderCuts(loadFolderCuts(baseResultsDir))
 }
 
 // loadGlobalExclusion reads the global set alone.
@@ -298,12 +323,16 @@ func loadGlobalExclusion(baseResultsDir string) LanguageExclusion {
 	return NewLanguageExclusion(rep.ExcludedLanguages)
 }
 
-// ClearLanguageExclusion removes a persisted selection, per-repository exclusions
-// included, so the next reports use the defaults again. A fresh analysis calls this: the
+// ClearLanguageExclusion removes a persisted selection, per-repository languages and
+// folders included, so the next reports use the defaults again. A fresh analysis calls this: the
 // selection was made against the previous scan's languages and repositories, and every
 // run starts from SonarQube's defaults.
 func ClearLanguageExclusion(baseResultsDir string) error {
-	for _, path := range []string{ExcludedLanguagesPath(baseResultsDir), RepoExcludedLanguagesPath(baseResultsDir)} {
+	for _, path := range []string{
+		ExcludedLanguagesPath(baseResultsDir),
+		RepoExcludedLanguagesPath(baseResultsDir),
+		RepoFoldersPath(baseResultsDir),
+	} {
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 			return err
 		}
