@@ -900,6 +900,14 @@ func TestZipIsPreparedThenServed(t *testing.T) {
 	if after, _ := os.Stat(resultsZipFile); !after.ModTime().Equal(built.ModTime()) {
 		t.Error("serving the archive should not build it again")
 	}
+
+	// Retrying that download later must not hand out the archive of an older selection.
+	if err := os.WriteFile(resultsZipFile, []byte("old"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if rec := get("/download?ready=1"); rec.Code != http.StatusOK || rec.Body.String() == "old" {
+		t.Errorf("retry: status %d with %q, want a newly built archive", rec.Code, rec.Body.String())
+	}
 }
 
 func TestRepositoryTableShowsTopLanguages(t *testing.T) {

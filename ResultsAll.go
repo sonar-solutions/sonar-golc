@@ -24,6 +24,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/SonarSource-Demos/sonar-golc/assets"
 	"github.com/SonarSource-Demos/sonar-golc/pkg/utils"
@@ -1027,13 +1028,18 @@ func ZipDirectory(source, target string) error {
 // zipResults builds the archive of every result and serves it. The page asks for the two
 // in turn - ?prepare=1 builds it, ?ready=1 serves what was just built - because building a
 // large one takes a while, and the page can only tell the user so if it knows when it ends.
+//
+// A prepared archive is served once. A browser repeats the ?ready=1 address when a download
+// is retried, by when the selection may have changed, so it is then built again.
 func zipResults(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Query().Get("ready") == "" {
+	prepared := zipPrepared.Swap(false)
+	if r.URL.Query().Get("ready") == "" || !prepared {
 		if err := buildResultsZip(); err != nil {
 			http.Error(w, "Error creating zip file", http.StatusInternalServerError)
 			return
 		}
 		if r.URL.Query().Get("prepare") != "" {
+			zipPrepared.Store(true)
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
@@ -1044,6 +1050,9 @@ func zipResults(w http.ResponseWriter, r *http.Request) {
 }
 
 const resultsZipFile = "Results.zip"
+
+// zipPrepared is whether the archive on disk was just prepared and not served yet.
+var zipPrepared atomic.Bool
 
 func buildResultsZip() error {
 	// Bring every offered report up to date first. Reports are generated on demand, so
