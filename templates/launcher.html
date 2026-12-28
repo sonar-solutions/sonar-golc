@@ -646,8 +646,11 @@
 
       const screens = ['start', 'setup', 'run', 'done', 'failed'];
       let screen = 'start';
-      let currentPlatform = '';
-      let currentConfig = {};
+      // The form and the scan each keep their own platform: the choice on the left can change
+      // while either is loading, and a token must only go to the platform it was entered for.
+      let chosenPlatform = '';
+      let formPlatform = '';
+      let scan = {platform:'', config:{}};
 
       function show(name) {
         const isScan = name === 'run' || name === 'done' || name === 'failed';
@@ -685,10 +688,11 @@
       }
 
       async function choosePlatform(key) {
-        currentPlatform = key;
+        chosenPlatform = key;
         markPlatform(key);
         const config = await loadConfig(key);
-        if (currentPlatform !== key) return; // another one was chosen meanwhile
+        if (chosenPlatform !== key) return; // another one was chosen meanwhile
+        formPlatform = key;
         buildForm(key, config);
         show('setup');
         globalThis.scrollTo(0, 0);
@@ -721,7 +725,7 @@
       /* ── Scan ── */
 
       const STEPS = ['Cloning', 'Counting', 'Reporting'];
-      const units = () => currentPlatform === 'File' ? {one:'folder', many:'folders', title:'Folder'} : {one:'repository', many:'repositories', title:'Repository'};
+      const units = () => scan.platform === 'File' ? {one:'folder', many:'folders', title:'Folder'} : {one:'repository', many:'repositories', title:'Repository'};
 
       function duration(ms, short) {
         const seconds = Math.max(0, Math.floor(ms / 1000));
@@ -740,7 +744,7 @@
           showMessage('Could not start the scan: ' + err.message);
           return;
         }
-        currentConfig = config;
+        scan = {platform:key, config};
         followScan();
       }
 
@@ -764,7 +768,8 @@
       }
 
       function followScan() {
-        showSettings(currentPlatform, currentConfig);
+        chosenPlatform = '';
+        showSettings(scan.platform, scan.config);
         byId('active').replaceChildren();
         byId('stopScan').disabled = false;
         byId('logCard').open = false;
@@ -836,10 +841,10 @@
       function showActive(status, unit) {
         const body = byId('active');
         const rows = new Map(Array.from(body.children, row => [row.dataset.name, row]));
-        const prefix = (currentConfig.Organization || '') + '/';
+        const prefix = (scan.config.Organization || '') + '/';
         const shortName = name => name.startsWith(prefix) ? name.slice(prefix.length) : name;
-        const steps = currentPlatform === 'File' ? STEPS.slice(1) : STEPS;
-        const limit = currentConfig.CloneTimeout;
+        const steps = scan.platform === 'File' ? STEPS.slice(1) : STEPS;
+        const limit = scan.config.CloneTimeout;
 
         status.active.forEach((repo, i) => {
           let row = rows.get(repo.name);
@@ -937,16 +942,16 @@
         event.preventDefault();
         const missing = firstMissing();
         if (missing?.closest('details')) byId('optional').open = true;
-        if (missing) missing.focus(); else startScan(currentPlatform, readForm(currentPlatform));
+        if (missing) missing.focus(); else startScan(formPlatform, readForm(formPlatform));
       });
       byId('addFolder').addEventListener('click', () => addFolder().focus());
       byId('stopScan').addEventListener('click', async event => {
         event.target.disabled = true;
         await fetch('/api/stop', {method:'POST'}).catch(() => {});
       });
-      byId('newScan').addEventListener('click', () => { currentPlatform = ''; markPlatform(''); show('start'); });
-      byId('tryAgain').addEventListener('click', () => startScan(currentPlatform, currentConfig));
-      byId('changeSettings').addEventListener('click', () => choosePlatform(currentPlatform));
+      byId('newScan').addEventListener('click', () => { chosenPlatform = ''; markPlatform(''); show('start'); });
+      byId('tryAgain').addEventListener('click', () => startScan(scan.platform, scan.config));
+      byId('changeSettings').addEventListener('click', () => choosePlatform(scan.platform));
       byId('viewResults').addEventListener('click', viewResults);
       document.addEventListener('keydown', event => {
         if (event.key === 'Escape' && document.activeElement?.closest('.tip')) document.activeElement.blur();
@@ -956,8 +961,7 @@
       async function restoreScan() {
         const status = await fetch('/api/status').then(res => res.json()).catch(() => null);
         if (!status?.platform) return;
-        currentPlatform = status.platform;
-        currentConfig = await loadConfig(currentPlatform);
+        scan = {platform:status.platform, config:await loadConfig(status.platform)};
         followScan();
       }
       document.addEventListener('DOMContentLoaded', restoreScan);

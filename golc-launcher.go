@@ -1125,7 +1125,9 @@ func handleStop(w http.ResponseWriter, r *http.Request) {
 	}
 	appState.mu.Lock()
 	cmd := appState.golcCmd
-	appState.stopped = cmd != nil
+	if cmd != nil { // a late request must not turn a stopped scan into a failed one
+		appState.stopped = true
+	}
 	appState.mu.Unlock()
 
 	if cmd == nil || cmd.Process == nil {

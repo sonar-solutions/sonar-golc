@@ -204,3 +204,18 @@ func TestSummaryReadsTheResults(t *testing.T) {
 		t.Errorf("summary = %+v, want 1.22K lines, 2 repositories and big skipped", got)
 	}
 }
+
+func TestStoppingAgainKeepsTheScanStopped(t *testing.T) {
+	t.Cleanup(appState.reset)
+	appState.reset()
+	appState.stopped = true
+
+	w := httptest.NewRecorder()
+	handleStop(w, httptest.NewRequest(http.MethodPost, "/api/stop", nil))
+	if w.Code != http.StatusConflict {
+		t.Errorf("status %d, want %d: nothing is running", w.Code, http.StatusConflict)
+	}
+	if !appState.stopped {
+		t.Error("a second stop request made the stopped scan look failed")
+	}
+}
