@@ -34,7 +34,7 @@ func (sc *Scanner) Summary(results []scanResult) *Summary {
 	}
 
 	for _, result := range results {
-		language := result.Metadata.Language
+		language := sc.SupportedLanguages.ReportedName(result.Metadata.Language)
 		if value, ok := summary.Languages[language]; ok {
 			value.Lines += result.Lines
 			value.CodeLines += result.CodeLines

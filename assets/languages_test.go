@@ -28,8 +28,8 @@ func extensionOwners() map[string][]string {
 // missing entirely, which made GoLC under-report repositories that use them.
 func TestLanguagesCoverSonarQubeDefaults(t *testing.T) {
 	// Captured from a live instance via /api/settings/list_definitions - every
-	// sonar.<lang>.file.suffixes default. Where GoLC splits a language that SonarQube
-	// keeps whole (C/C++ headers, Scss under CSS) the suffixes are asserted on whichever
+	// sonar.<lang>.file.suffixes default. Where GoLC scans part of a
+	// language with an entry of its own (Scss, reported as CSS) the suffixes are asserted on whichever
 	// GoLC entry owns them.
 	want := map[string][]string{
 		"Gosu":       {".gs", ".gsx", ".gsp"},
@@ -38,19 +38,19 @@ func TestLanguagesCoverSonarQubeDefaults(t *testing.T) {
 		"PowerShell": {".ps1", ".psm1", ".psd1"},
 		// Aligned to SonarQube's defaults; each of these was previously absent, so a
 		// repository using it was silently under-counted.
-		"C#":            {".cs", ".razor"},
-		"C++":           {".cpp", ".cc", ".cxx", ".c++", ".ipp", ".ixx", ".mxx", ".cppm", ".ccm", ".cxxm", ".c++m"},
-		"C++ Header":    {".hh", ".hpp", ".hxx", ".h++"},
-		"CSS":           {".css"},
-		"Less":          {".less"},
-		"Sass":          {".sass"},
-		"Twig":          {".twig"},
-		"JavaScript":    {".js", ".jsx", ".cjs", ".mjs"},
-		"TypeScript":    {".ts", ".tsx", ".cts", ".mts"},
-		"Oracle PL/SQL": {".pkb", ".pks"},
-		"RPG":           {".rpg", ".rpgle", ".sqlrpgle"},
-		"VB6":           {".bas", ".frm", ".ctl"},
-		"XML":           {".xml", ".xsd", ".xsl", ".config"},
+		"C#":         {".cs", ".razor"},
+		"C++":        {".cpp", ".cc", ".cxx", ".c++", ".hh", ".hpp", ".hxx", ".h++", ".ipp", ".ixx", ".mxx", ".cppm", ".ccm", ".cxxm", ".c++m"},
+		"C":          {".c", ".h"},
+		"CSS":        {".css"},
+		"Less":       {".less"},
+		"Sass":       {".sass"},
+		"Twig":       {".twig"},
+		"JavaScript": {".js", ".jsx", ".cjs", ".mjs"},
+		"TypeScript": {".ts", ".tsx", ".cts", ".mts"},
+		"PL/SQL":     {".sql", ".pks", ".pkb"},
+		"RPG":        {".rpg", ".rpgle", ".sqlrpgle"},
+		"Vb":         {".bas", ".frm", ".ctl"},
+		"XML":        {".xml", ".xsd", ".xsl", ".config"},
 		// Added for SonarQube 2026.5, which analyses each of these by default.
 		"R":                 {".r"},
 		"Apex":              {".cls", ".trigger", ".apex"},
@@ -180,9 +180,9 @@ func TestPHPDeclaresItsMarkupDelimiters(t *testing.T) {
 	}
 }
 
-// Less, Sass and Twig are reported by SonarQube under css and html, but they cannot share
-// GoLC's CSS or HTML entry: Less and Sass support "//" line comments that plain CSS does
-// not, and a Twig comment is {# #}. Folding them in would count their comments as code -
+// Less, Sass and Twig are reported by SonarQube under css and html, but they cannot be
+// scanned with GoLC's CSS or HTML entry: Less and Sass support "//" line comments that plain CSS does
+// not, and a Twig comment is {# #}. Sharing it would count their comments as code -
 // over-counting, which is the opposite of what aligning with ncloc is for.
 func TestTemplateAndPreprocessorCommentSyntax(t *testing.T) {
 	for _, lang := range []string{"Less", "Sass"} {
@@ -268,5 +268,68 @@ func TestSuffixesSonarQubeDoesNotAnalyseAreNotCounted(t *testing.T) {
 	// .cls belongs to Apex alone: SonarQube's VB6 suffixes are .bas, .frm and .ctl.
 	if langs := owners[".cls"]; len(langs) != 1 || langs[0] != "Apex" {
 		t.Errorf(".cls is claimed by %v, want [Apex]", langs)
+	}
+}
+
+// The report label of every suffix SonarQube groups, measured on SonarQube 2026.6 with one
+// file per suffix (the language of each file in /api/measures/component_tree).
+func TestReportedNamesFollowSonarQube(t *testing.T) {
+	want := map[string][]string{
+		"ABAP":                   {".abap"},
+		"Azure Resource Manager": {".bicep"},
+		"C":                      {".c", ".h"},
+		"C++":                    {".cpp", ".hh", ".hpp", ".hxx", ".h++"},
+		"CSS":                    {".css", ".scss", ".sass", ".less"},
+		"Go":                     {".go"},
+		"HTML":                   {".html", ".xhtml", ".twig"},
+		"JavaScript":             {".js", ".vue"},
+		"JSP":                    {".jsp"},
+		"PL/SQL":                 {".sql", ".pks", ".pkb"},
+		"PostgreSQL":             {".pgsql"},
+		"T-SQL":                  {".tsql"},
+		"Vb":                     {".bas"},
+		"VB.NET":                 {".vb"},
+	}
+
+	owners := extensionOwners()
+	for reported, extensions := range want {
+		for _, extension := range extensions {
+			langs := owners[extension]
+			if len(langs) != 1 {
+				t.Errorf("%q is claimed by %v, want one language", extension, langs)
+				continue
+			}
+			if got := Languages.ReportedName(langs[0]); got != reported {
+				t.Errorf("%q is reported as %q, want %q", extension, got, reported)
+			}
+		}
+	}
+}
+
+// A ReportAs that names no entry would put a language in the reports that the supported
+// list does not have; one that names an entry with a ReportAs of its own would be left
+// half-resolved.
+func TestReportAsNamesATopLevelLanguage(t *testing.T) {
+	for lang, info := range Languages {
+		if info.ReportAs == "" {
+			continue
+		}
+		target, ok := Languages[info.ReportAs]
+		if !ok {
+			t.Errorf("%q is reported as %q, which is not in the map", lang, info.ReportAs)
+		}
+		if target.ReportAs != "" {
+			t.Errorf("%q is reported as %q, itself reported as %q", lang, info.ReportAs, target.ReportAs)
+		}
+	}
+}
+
+// JSON and YAML are excluded from the totals by name, so an IaC dialect reported under
+// either would lose lines that SonarQube counts by default.
+func TestIaCDialectsKeepTheirOwnName(t *testing.T) {
+	for lang, info := range Languages {
+		if info.ContentDetected && Languages.ReportedName(lang) != lang {
+			t.Errorf("%q is reported as %q and would follow its exclusion", lang, info.ReportAs)
+		}
 	}
 }

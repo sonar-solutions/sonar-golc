@@ -7,13 +7,17 @@ import "github.com/SonarSource-Demos/sonar-golc/pkg/goloc/language"
 // their case. Each list follows the sonar.<lang>.file.suffixes default of SonarQube
 // 2026.5; a suffix SonarQube does not analyse by default is left out, because counting
 // it would over-report.
+//
+// The names are SonarQube's own display names (GET /api/languages/list), so a report can be
+// read beside SonarQube's language breakdown. An entry SonarQube groups under another
+// language, but which needs comment syntax of its own, names that language in ReportAs.
 
 // pythonMultiLineComments is shared by Python and IPython Notebooks, whose code cells are
 // Python.
 var pythonMultiLineComments = [][]string{{`"""`, `"""`}, {"'''", "'''"}}
 
 var Languages = language.Languages{
-	"Abap": {
+	"ABAP": {
 		LineComments:      []string{"*", "\""},
 		MultiLineComments: [][]string{},
 		Extensions:        []string{".abap", ".ab4", ".flow", ".asprog"},
@@ -23,25 +27,16 @@ var Languages = language.Languages{
 		MultiLineComments: [][]string{{"/*", "*/"}},
 		Extensions:        []string{".cls", ".trigger", ".apex"},
 	},
+	// SonarQube gives every .h file to C, even in a C++ project (sonar.c.file.suffixes).
 	"C": {
 		LineComments:      []string{"//"},
 		MultiLineComments: [][]string{{"/*", "*/"}},
-		Extensions:        []string{".c"},
-	},
-	"C Header": {
-		LineComments:      []string{"//"},
-		MultiLineComments: [][]string{{"/*", "*/"}},
-		Extensions:        []string{".h"},
+		Extensions:        []string{".c", ".h"},
 	},
 	"C++": {
 		LineComments:      []string{"//"},
 		MultiLineComments: [][]string{{"/*", "*/"}},
-		Extensions:        []string{".cpp", ".cc", ".cxx", ".c++", ".ipp", ".ixx", ".mxx", ".cppm", ".ccm", ".cxxm", ".c++m"},
-	},
-	"C++ Header": {
-		LineComments:      []string{"//"},
-		MultiLineComments: [][]string{{"/*", "*/"}},
-		Extensions:        []string{".hh", ".hpp", ".hxx", ".h++"},
+		Extensions:        []string{".cpp", ".cc", ".cxx", ".c++", ".hh", ".hpp", ".hxx", ".h++", ".ipp", ".ixx", ".mxx", ".cppm", ".ccm", ".cxxm", ".c++m"},
 	},
 	// SonarQube ships sonar.cobol.file.suffixes empty, so a stock instance counts no COBOL
 	// until it is configured. Anyone with COBOL configures it, so these common suffixes stay.
@@ -51,12 +46,13 @@ var Languages = language.Languages{
 		Extensions:        []string{".cbl", ".ccp", ".cob", ".cobol", ".cpy"},
 	},
 	// SonarQube reports Bicep under azureresourcemanager (sonar.azureresourcemanager.file.suffixes
-	// is .bicep), but it cannot share GoLC's Azure Resource Manager entry: that one is
+	// is .bicep), but it needs an entry of its own: GoLC's Azure Resource Manager one is
 	// content-detected from JSON, which has no comment syntax, while Bicep has // and /* */.
 	"Bicep": {
 		LineComments:      []string{"//"},
 		MultiLineComments: [][]string{{"/*", "*/"}},
 		Extensions:        []string{".bicep"},
+		ReportAs:          "Azure Resource Manager",
 	},
 	"C#": {
 		LineComments:      []string{"//"},
@@ -102,7 +98,7 @@ var Languages = language.Languages{
 		MultiLineComments: [][]string{{"/*", "*/"}},
 		Extensions:        []string{".as"},
 	},
-	"Golang": {
+	"Go": {
 		LineComments:      []string{"//"},
 		MultiLineComments: [][]string{{"/*", "*/"}},
 		Extensions:        []string{".go"},
@@ -124,7 +120,7 @@ var Languages = language.Languages{
 	"HTML": {
 		LineComments:      []string{},
 		MultiLineComments: [][]string{{"<!--", "-->"}},
-		Extensions:        []string{".html", ".htm", ".cshtml", ".vbhtml", ".aspx", ".ascx", ".rhtml", ".erb", ".shtml", ".shtm", ".cmp"},
+		Extensions:        []string{".html", ".htm", ".xhtml", ".cshtml", ".vbhtml", ".aspx", ".ascx", ".rhtml", ".erb", ".shtml", ".shtm", ".cmp"},
 	},
 	// sonar.ipynb.file.suffixes (ipynb). Only the code cells of a Python notebook count;
 	// see scanner.notebookCodeCells. The comment syntax is Python's, applied to those cells.
@@ -163,13 +159,14 @@ var Languages = language.Languages{
 		MultiLineComments: [][]string{},
 		Extensions:        []string{".json"},
 	},
-	// SonarQube reports Less and Sass under its css language, but they cannot share
-	// GoLC's CSS entry: both support "//" line comments, which plain CSS does not, so
-	// folding them in would count every such comment as code. Same tokens as Scss.
+	// SonarQube reports Less, Sass and Scss under its css language. They keep entries of
+	// their own because all three support "//" line comments, which plain CSS does not:
+	// sharing its entry would count every such comment as code.
 	"Less": {
 		LineComments:      []string{"//"},
 		MultiLineComments: [][]string{{"/*", "*/"}},
 		Extensions:        []string{".less"},
+		ReportAs:          "CSS",
 	},
 	"Kotlin": {
 		LineComments:      []string{"//"},
@@ -182,10 +179,11 @@ var Languages = language.Languages{
 		// sonar.objc.file.suffixes is .m alone; Objective-C++ .mm is not analysed by default.
 		Extensions: []string{".m"},
 	},
-	"Oracle PL/SQL": {
+	// sonar.plsql.file.suffixes (sql,pks,pkb): SonarQube gives .sql to PL/SQL by default.
+	"PL/SQL": {
 		LineComments:      []string{"--"},
 		MultiLineComments: [][]string{{"/*", "*/"}},
-		Extensions:        []string{".pkb", ".pks"},
+		Extensions:        []string{".sql", ".pks", ".pkb"},
 	},
 	"PHP": {
 		LineComments:      []string{"//", "#"},
@@ -195,8 +193,8 @@ var Languages = language.Languages{
 		// counted, while a tag sharing a line with code is.
 		NonCodeLines: []string{"<?php", "<?", "?>"},
 	},
-	// sonar.postgres.file.suffixes (pgsql,psql). .sql stays with the SQL entry, as it does
-	// with SonarQube, where PL/SQL owns it by default.
+	// sonar.postgres.file.suffixes (pgsql,psql). .sql stays with PL/SQL, which owns it
+	// by default in SonarQube.
 	"PostgreSQL": {
 		LineComments:      []string{"--"},
 		MultiLineComments: [][]string{{"/*", "*/"}},
@@ -249,21 +247,18 @@ var Languages = language.Languages{
 		LineComments:      []string{"//"},
 		MultiLineComments: [][]string{{"/*", "*/"}},
 		Extensions:        []string{".sass"},
+		ReportAs:          "CSS",
 	},
 	"Scss": {
 		LineComments:      []string{"//"},
 		MultiLineComments: [][]string{{"/*", "*/"}},
 		Extensions:        []string{".scss"},
+		ReportAs:          "CSS",
 	},
 	"Shell": {
 		LineComments:      []string{"#"},
 		MultiLineComments: [][]string{},
 		Extensions:        []string{".sh", ".bash"},
-	},
-	"SQL": {
-		LineComments:      []string{"--"},
-		MultiLineComments: [][]string{{"/*", "*/"}},
-		Extensions:        []string{".sql"},
 	},
 	"Swift": {
 		LineComments:      []string{"//"},
@@ -281,12 +276,13 @@ var Languages = language.Languages{
 		Extensions:        []string{".tsql"},
 	},
 	// SonarQube reports Twig under its html language, but a Twig comment is {# #}, which
-	// the HTML entry does not know. Template files also contain markup, so both forms are
-	// recognised here.
+	// the HTML entry does not know, so it is scanned with an entry of its own. Template
+	// files also contain markup, so both forms are recognised here.
 	"Twig": {
 		LineComments:      []string{},
 		MultiLineComments: [][]string{{"{#", "#}"}, {"<!--", "-->"}},
 		Extensions:        []string{".twig"},
+		ReportAs:          "HTML",
 	},
 	"TypeScript": {
 		LineComments:      []string{"//"},
@@ -294,30 +290,28 @@ var Languages = language.Languages{
 		Extensions:        []string{".ts", ".tsx", ".cts", ".mts"},
 	},
 	// .cls is a VB6 class module too, but SonarQube gives it to Apex, so VB6 leaves it.
-	"VB6": {
+	// "Vb" is SonarQube's name for VB6.
+	"Vb": {
 		LineComments:      []string{"'"},
 		MultiLineComments: [][]string{},
 		Extensions:        []string{".bas", ".frm", ".ctl"},
 	},
-	"Visual Basic .NET": {
+	"VB.NET": {
 		LineComments:      []string{"'"},
 		MultiLineComments: [][]string{},
 		Extensions:        []string{".vb"},
 	},
+	// SonarQube reports Vue under its js language (sonar.javascript.file.suffixes).
 	"Vue": {
 		LineComments:      []string{},
 		MultiLineComments: [][]string{{"<!--", "-->"}},
 		Extensions:        []string{".vue"},
+		ReportAs:          "JavaScript",
 	},
 	"XML": {
 		LineComments:      []string{},
 		MultiLineComments: [][]string{{"<!--", "-->"}},
 		Extensions:        []string{".xml", ".xsd", ".xsl", ".config"},
-	},
-	"XHTML": {
-		LineComments:      []string{},
-		MultiLineComments: [][]string{{"<!--", "-->"}},
-		Extensions:        []string{".xhtml"},
 	},
 	"YAML": {
 		LineComments:      []string{"#"},
@@ -333,6 +327,10 @@ var Languages = language.Languages{
 	// Reporting all .yaml as one language cannot match that, whichever way it is
 	// counted, so these dialects are recognised from file content instead and reported
 	// separately. They intentionally declare no extensions - see analyzer.RefineLanguage.
+	//
+	// SonarQube's own breakdown puts these lines under yaml and json. They have no ReportAs
+	// on purpose: YAML and JSON are excluded from the totals by name, so grouping the
+	// dialects under them would drop lines SonarQube does count.
 	//
 	// Comment syntax is inherited from the host format: # for YAML, none for JSON.
 	"Ansible": {

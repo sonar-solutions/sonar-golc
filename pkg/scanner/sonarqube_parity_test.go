@@ -239,7 +239,7 @@ func TestCountsMatchSonarQubeNcloc(t *testing.T) {
 
 		// SonarQube matches suffixes regardless of case.
 		{"case/Upper.PY", "x = 1\nprint(x)\n", "Python", 2},
-		{"case/Upper.GO", "package main\n\nfunc main() {}\n", "Golang", 2},
+		{"case/Upper.GO", "package main\n\nfunc main() {}\n", "Go", 2},
 		{"case/c.PGSQL", parityPostgreSQL, "PostgreSQL", 5},
 		{"case/Upper.BICEP", parityBicep, "Bicep", 9},
 		{"case/CASE.DWL", parityDataWeave, "DataWeave", 7},
@@ -262,7 +262,7 @@ func TestCountsMatchSonarQubeNcloc(t *testing.T) {
 		{"ci3/my-Jenkinsfile", parityJenkins, "Groovy", 3},
 		{"ci4/my_Jenkinsfile", parityJenkins, "Groovy", 3},
 		{"as/Main.as", "// comment\npackage {\n  public class Main {}\n}\n", "Flex", 3},
-		{"vb6/Mod.bas", "Attribute VB_Name = \"Mod\"\nSub Main()\n  MsgBox \"hi\"\nEnd Sub\n", "VB6", 4},
+		{"vb6/Mod.bas", "Attribute VB_Name = \"Mod\"\nSub Main()\n  MsgBox \"hi\"\nEnd Sub\n", "Vb", 4},
 
 		// Compiler directives such as {$IFNDEF DEBUG} are comment lines to SonarQube.
 		{"delphi/Unit1.pas", parityDelphiUnit, "Delphi", 17},

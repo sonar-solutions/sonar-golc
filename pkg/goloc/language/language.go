@@ -20,6 +20,20 @@ type LanguageInfo struct {
 	// JupyterNotebook marks a language whose files are notebooks: JSON documents in which
 	// only the source of the code cells is counted, never the JSON itself.
 	JupyterNotebook bool
+
+	// ReportAs is the language whose name the reports show, when SonarQube groups this one
+	// under another: Scss is reported as CSS. The entry still supplies the comment syntax
+	// its files are scanned with. Empty means the language is reported under its own name.
+	ReportAs string
 }
 
 type Languages map[string]LanguageInfo
+
+// ReportedName returns the name under which a language's lines appear in the reports.
+func (l Languages) ReportedName(name string) string {
+	if reportAs := l[name].ReportAs; reportAs != "" {
+		return reportAs
+	}
+
+	return name
+}

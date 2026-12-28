@@ -1530,10 +1530,24 @@ func ReadLines(filename string) ([]string, error) {
 }
 
 func displayLanguages() {
-	fmt.Printf("%-18s | %-78s | %-15s | %s\n", "Language", "Extensions", "Single Comments", "Multi Line Comments")
-	fmt.Println("-------------------+--------------------------------------------------------------------------------+-----------------+--------------------")
+	fmt.Printf("%-22s | %-89s | %-15s | %s\n", "Language", "Extensions", "Single Comments", "Multi Line Comments")
+	fmt.Println("-----------------------+-------------------------------------------------------------------------------------------+-----------------+--------------------")
 
-	for lang, config := range assets.Languages {
+	// Sorted by reported name, so the entries of one language (CSS and Scss) sit together.
+	names := make([]string, 0, len(assets.Languages))
+	for name := range assets.Languages {
+		names = append(names, name)
+	}
+	sort.Slice(names, func(i, j int) bool {
+		a, b := assets.Languages.ReportedName(names[i]), assets.Languages.ReportedName(names[j])
+		if a != b {
+			return a < b
+		}
+		return names[i] < names[j]
+	})
+
+	for _, name := range names {
+		config := assets.Languages[name]
 		extensions := strings.Join(config.Extensions, ", ") // Concatenate extensions with comma separator
 
 		singleComments := strings.Join(config.LineComments, ", ") // Concatenate single comments with comma separator
@@ -1545,7 +1559,7 @@ func displayLanguages() {
 			}
 		}
 
-		fmt.Printf("%-18s | %-78s | %-15s | %s\n", lang, extensions, singleComments, multiLineComments)
+		fmt.Printf("%-22s | %-89s | %-15s | %s\n", assets.Languages.ReportedName(name), extensions, singleComments, multiLineComments)
 	}
 }
 

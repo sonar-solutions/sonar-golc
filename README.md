@@ -320,37 +320,37 @@ takes a moment.
 ```
 Language           | Extensions                               | Single Comments | Multi-line Comments
 -------------------+------------------------------------------+-----------------+--------------------
-Abap               | .abap, .ab4, .flow, .asprog              | *, "            |
+ABAP               | .abap, .ab4, .flow, .asprog              | *, "            |
 Apex               | .cls, .trigger, .apex                    | //              | /* */
-Bicep              | .bicep                                   | //              | /* */
-C                  | .c                                       | //              | /* */
-C Header           | .h                                       | //              | /* */
-C++                | .cpp, .cc, .cxx, .c++, .ipp, .ixx, ...   | //              | /* */
-C++ Header         | .hh, .hpp, .hxx, .h++                    | //              | /* */
+Azure Res. Manager | .bicep                                   | //              | /* */
+C                  | .c, .h                                   | //              | /* */
+C++                | .cpp, .cc, .cxx, .hpp, .hh, .hxx, ...    | //              | /* */
 C#                 | .cs, .razor                              | //              | /* */
 COBOL              | .cbl, .ccp, .cob, .cobol, .cpy           | *               |
 CSS                | .css                                     |                 | /* */
+CSS                | .scss, .sass, .less                      | //              | /* */
 Dart               | .dart                                    | //              | /* */
 DataWeave          | .dwl                                     | //              | /* */
 Delphi             | .pas, .dpr, .dpk                         | //              | { }, (* *)
 Docker             | Dockerfile, Containerfile, ... (below)   | #               |
 Flex               | .as                                      | //              | /* */
-Golang             | .go                                      | //              | /* */
+Go                 | .go                                      | //              | /* */
 Gosu               | .gs, .gsx, .gsp                          | //              | /* */
 Groovy             | .groovy, .gvy, .gy, .gsh, *Jenkinsfile   | //              | /* */
 HTML               | .html, .htm, .cshtml, .vbhtml, ...       |                 | <!-- -->
+HTML               | .twig                                    |                 | {# #}, <!-- -->
 IPython Notebooks  | .ipynb (code cells only, below)          | #               | """ """, ''' '''
 Java               | .java, .jav                              | //              | /* */
 JavaScript         | .js, .jsx, .cjs, .mjs                    | //              | /* */
+JavaScript         | .vue                                     |                 | <!-- -->
 JCL                | .jcl                                     | //*             |
 JSON               | .json                                    |                 |
 JSP                | .jsp, .jspf, .jspx                       |                 | <%-- --%>, <!-- -->
 Kotlin             | .kt, .kts                                | //              | /* */
-Less               | .less                                    | //              | /* */
 Objective-C        | .m                                       | //              | /* */
-Oracle PL/SQL      | .pkb, .pks                               | --              | /* */
 PHP                | .php, .php3, .php4, .php5, .phtml, .inc  | //, #           | /* */
 PL/I               | .pli                                     |                 | /* */
+PL/SQL             | .sql, .pks, .pkb                         | --              | /* */
 PostgreSQL         | .pgsql, .psql                            | --              | /* */
 PowerShell         | .ps1, .psm1, .psd1                       | #               | <# #>
 Python             | .py                                      | #               | """ """, ''' '''
@@ -358,24 +358,25 @@ R                  | .r                                       | #               
 RPG                | .rpg, .rpgle, .sqlrpgle                  | *               |
 Ruby               | .rb                                      | #               | =begin =end
 Rust               | .rs                                      | //              | /* */
-Sass               | .sass                                    | //              | /* */
 Scala              | .scala                                   | //              | /* */
-Scss               | .scss                                    | //              | /* */
 Shell              | .sh, .bash                               | #               |
-SQL                | .sql                                     | --              | /* */
 Swift              | .swift                                   | //              | /* */
 Terraform          | .tf                                      | #, //           | /* */
 T-SQL              | .tsql                                    | --              | /* */
-Twig               | .twig                                    |                 | {# #}, <!-- -->
 TypeScript         | .ts, .tsx, .cts, .mts                    | //              | /* */
-VB6                | .bas, .frm, .ctl                         | '               |
-Visual Basic .NET  | .vb                                      | '               |
-Vue                | .vue                                     |                 | <!-- -->
-XHTML              | .xhtml                                   |                 | <!-- -->
+Vb                 | .bas, .frm, .ctl  (VB6)                  | '               |
+VB.NET             | .vb                                      | '               |
 XML                | .xml, .xsd, .xsl, .config                |                 | <!-- -->
 YAML               | .yaml, .yml                              | #               |
 ```
 
+> **Languages are named and grouped as in SonarQube.** Every `.h` file counts as C, even in
+> a C++ project, Scss, Sass and Less count as CSS, and Vue counts as JavaScript. A language
+> listed twice has files with different comment syntax. The exception is
+> infrastructure-as-code in YAML or JSON (Kubernetes, GitHub Actions, CloudFormation, ...):
+> SonarQube shows it as YAML or JSON, while GoLC names each kind so that it stays in the
+> total when plain YAML and JSON are left out.
+>
 > **Extensions match regardless of case**, as in SonarQube: `Main.PY` counts as Python and
 > `c.PGSQL` as PostgreSQL. Exact file names such as `Dockerfile` and `Jenkinsfile` keep
 > their case, so `DOCKERFILE` is not counted. The extension lists follow SonarQube's
