@@ -1530,8 +1530,8 @@ func ReadLines(filename string) ([]string, error) {
 }
 
 func displayLanguages() {
-	fmt.Printf("%-18s | %-78s | %-15s | %s\n", "Language", "Extensions", "Single Comments", "Multi Line Comments")
-	fmt.Println("-------------------+--------------------------------------------------------------------------------+-----------------+--------------------")
+	fmt.Printf("%-22s | %-89s | %-15s | %s\n", "Language", "Extensions", "Single Comments", "Multi Line Comments")
+	fmt.Println("-----------------------+-------------------------------------------------------------------------------------------+-----------------+--------------------")
 
 	// Sorted by reported name, so the entries of one language (CSS and Scss) sit together.
 	names := make([]string, 0, len(assets.Languages))
@@ -1559,7 +1559,7 @@ func displayLanguages() {
 			}
 		}
 
-		fmt.Printf("%-18s | %-78s | %-15s | %s\n", assets.Languages.ReportedName(name), extensions, singleComments, multiLineComments)
+		fmt.Printf("%-22s | %-89s | %-15s | %s\n", assets.Languages.ReportedName(name), extensions, singleComments, multiLineComments)
 	}
 }
 
