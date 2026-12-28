@@ -2,6 +2,7 @@ package utils
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -155,7 +156,7 @@ func TestReadFileTotals(t *testing.T) {
 	if want := (fileTotals{TotalLines: 4, TotalBlankLines: 1, TotalComments: 1, TotalCodeLines: 2}); err != nil || got != want {
 		t.Errorf("readFileTotals() = %+v, %v; want %+v", got, err, want)
 	}
-	for _, bad := range []string{"", "not json", `{"TotalLines":"x"}`, `{"Extra":}`} {
+	for _, bad := range []string{"", "not json", `{"TotalLines":"x"}`, `{"Extra":}`, `[]`, `{"TotalLines":4}`} {
 		write(bad)
 		if _, err := readFileTotals(path); err == nil {
 			t.Errorf("%q should not be readable", bad)
@@ -187,5 +188,94 @@ func TestNotCountedReposAreSavedWithTheSummary(t *testing.T) {
 	PersistScanSummary(dir, NewScanSummary("github", 1, 0, 0, 0, 0))
 	if got := LoadNotCountedRepos(dir); len(got) != 0 {
 		t.Errorf("a new scan kept %+v", got)
+	}
+}
+
+func TestRenderFoldersLeftOutSection(t *testing.T) {
+	cut, err := NewFolderCut(folderFiles, []string{"sql/other", "sql-tools"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pdf := newSectionPDF(t)
+	excluded := DefaultLanguageExclusion().WithFolderCuts(map[string]FolderCut{"svc": cut, "gone": cut})
+	renderFoldersLeftOutSection(pdf, pdf.UnicodeTranslatorFromDescriptor(""), excluded,
+		[]RepoTotal{{Key: "svc", Repo: "svc"}, {Key: "plain", Repo: "plain"}}, 15, 180)
+
+	text := pdfSectionText(t, pdf)
+	// 190 is what counted: the JSON in sql/other never did. A deselected repository's
+	// folders are not listed.
+	for _, want := range []string{"Folders Left Out (2)", "sql/other", "sql-tools", "LOC LEFT OUT", "190"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("section missing %q", want)
+		}
+	}
+	if strings.Contains(text, "plain") {
+		t.Error("a repository leaving nothing out should not be listed")
+	}
+}
+
+func TestRenderFoldersLeftOutSectionLayout(t *testing.T) {
+	pdf := newSectionPDF(t)
+	tr := pdf.UnicodeTranslatorFromDescriptor("")
+	before := pdf.GetY()
+	renderFoldersLeftOutSection(pdf, tr, DefaultLanguageExclusion(), []RepoTotal{{Key: "k", Repo: "r"}}, 15, 180)
+	if pdf.GetY() != before {
+		t.Error("with no folder left out the section should draw nothing")
+	}
+
+	cuts := map[string]FolderCut{}
+	var repoTotals []RepoTotal
+	for i := range 20 {
+		key := fmt.Sprintf("repo-%02d", i)
+		cuts[key] = FolderCut{Folders: []string{"gen"}}
+		repoTotals = append(repoTotals, RepoTotal{Key: key, Repo: key})
+	}
+	pdf.SetY(250)
+	renderFoldersLeftOutSection(pdf, tr, DefaultLanguageExclusion().WithFolderCuts(cuts), repoTotals, 15, 180)
+	if text := pdfSectionText(t, pdf); pdf.PageNo() < 2 || strings.Count(text, "LOC LEFT OUT") < 2 {
+		t.Error("a list starting near the page bottom should break and repeat its headers")
+	}
+}
+
+func TestFindRepository(t *testing.T) {
+	dir := t.TempDir()
+	if _, _, err := FindRepository(dir, "app"); err == nil {
+		t.Error("without a scan there is nothing to find")
+	}
+	inventory := filepath.Join(dir, "config", "analysis_result_github.json")
+	if err := os.MkdirAll(filepath.Dir(inventory), 0755); err != nil {
+		t.Fatal(err)
+	}
+	write := func(content string) {
+		if err := os.WriteFile(inventory, []byte(content), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(`{"ProjectBranches":[{"Org":"acme","RepoSlug":"app","MainBranch":"main"}]}`)
+	if _, branch, err := FindRepository(dir, "acme__app__main"); err != nil || branch.RepoSlug != "app" {
+		t.Errorf("FindRepository() = %+v, %v; want app", branch, err)
+	}
+	if _, _, err := FindRepository(dir, "acme__nope__main"); err == nil {
+		t.Error("an unknown key should be an error")
+	}
+	write("{")
+	if _, _, err := FindRepository(dir, "acme__app__main"); err == nil {
+		t.Error("a broken inventory should be an error")
+	}
+}
+
+func TestReadRepoFiles(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "r.json")
+	if _, err := ReadRepoFiles(path); err == nil {
+		t.Error("a missing file should be an error")
+	}
+	for content, wantFiles := range map[string]int{`{"Results":[{"File":"a/b.go","Language":"Go","CodeLines":3}]}`: 1, `{`: -1} {
+		if err := os.WriteFile(path, []byte(content), 0644); err != nil {
+			t.Fatal(err)
+		}
+		files, err := ReadRepoFiles(path)
+		if (err != nil) != (wantFiles < 0) || (err == nil && len(files) != wantFiles) {
+			t.Errorf("ReadRepoFiles(%s) = %+v, %v", content, files, err)
+		}
 	}
 }

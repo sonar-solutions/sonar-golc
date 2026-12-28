@@ -128,7 +128,7 @@
       const repoKey = {{.RepoKey}};
       const repoLeftOut = {{.Deselected}};
       const tree = {{.Tree}};
-      const reload = () => window.location.reload();
+      const reload = () => globalThis.location.reload();
 
       document.querySelectorAll('.repo-lang-toggle').forEach(box => {
         box.addEventListener('change', () => applyChange('/api/repo-languages',
@@ -228,7 +228,6 @@
         const out = outside || node.x;
         const box = el('input', 'sw');
         box.type = 'checkbox';
-        box.setAttribute('role', 'switch');
         box.checked = !out && !repoLeftOut;
         box.disabled = outside || repoLeftOut;
         box.setAttribute('aria-label', 'Count ' + path);
@@ -347,7 +346,7 @@
 
 {{define "repoLanguage"}}
         <label class="lang{{if .Excluded}} off{{end}}" title="{{if .Reselects}}Switch on to count {{.Language}} and select {{.Reselects}} again{{else}}{{.Language}}: {{comma .CodeLines}} lines in {{plural .Files "file"}}{{end}}">
-          <input type="checkbox" autocomplete="off" class="sw repo-lang-toggle" role="switch" value="{{.Language}}" aria-label="Count {{.Language}} in this repository"{{if not .Excluded}} checked{{end}}{{if .Everywhere}} disabled{{end}}>
+          <input type="checkbox" autocomplete="off" class="sw repo-lang-toggle" value="{{.Language}}" aria-label="Count {{.Language}} in this repository"{{if not .Excluded}} checked{{end}}{{if .Everywhere}} disabled{{end}}>
           <span class="name">{{.Language}}</span>
           {{if .Excluded}}<span class="val"><b>{{.CodeLinesF}}</b></span>
           {{else}}<span class="val"><b>{{.CodeLinesF}}</b><em>{{share .Percentage}}</em></span>

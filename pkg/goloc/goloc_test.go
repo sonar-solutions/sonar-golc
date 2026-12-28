@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/SonarSource-Demos/sonar-golc/assets"
@@ -52,7 +53,7 @@ func TestByFileResultHasFullPathsAndLanguages(t *testing.T) {
 		t.Fatal(err)
 	}
 	gc, err := NewGCloc(Params{Path: src, Name: "app", OutputName: "Result_", OutputPath: out,
-		ByFile: true, Order: "DESC", ReportFormats: []string{"json"}}, assets.Languages)
+		ByFile: true, Order: "DESC", ReportFormats: []string{"json", "csv", "pdf"}}, assets.Languages)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,6 +70,13 @@ func TestByFileResultHasFullPathsAndLanguages(t *testing.T) {
 	}
 	if len(report.Results) != 1 || report.Results[0].File != "a/b/c/d/main.go" || report.Results[0].Language != "Go" {
 		t.Errorf("Results = %+v, want a/b/c/d/main.go in Go", report.Results)
+	}
+	csvs, err := filepath.Glob(filepath.Join(out, "byfile-report", "csv-report", "*.csv"))
+	if err != nil || len(csvs) != 1 {
+		t.Fatalf("CSV reports = %v, %v; want one", csvs, err)
+	}
+	if data, err = os.ReadFile(csvs[0]); err != nil || !strings.Contains(string(data), "a/b/c/d/main.go") {
+		t.Errorf("CSV = %q, %v; want the file's whole path", data, err)
 	}
 }
 

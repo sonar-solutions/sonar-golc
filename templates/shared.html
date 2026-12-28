@@ -103,7 +103,7 @@
 {{define "arrow"}}<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M8 2v8M4.5 7L8 10.5 11.5 7M2.5 13.5h11" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>{{end}}
 
 {{define "common-js"}}
-    <div id="status" role="status" aria-live="polite"></div>
+    <output id="status" aria-live="polite"></output>
     <script>
       function showStatus(message, problem) {
         const el = document.getElementById('status');
@@ -143,7 +143,7 @@
               showStatus('');
               return;
             }
-            res = await postJSON(url, Object.assign({}, change, {Deselect: true}));
+            res = await postJSON(url, {...change, Deselect: true});
           }
           if (!res.ok) throw new Error((await res.text()) || res.statusText);
           reload();
@@ -201,7 +201,7 @@
         event.preventDefault();
         download(this, async () => {
           await fetchOK('/download?prepare=1');
-          window.location.href = '/download?ready=1';
+          globalThis.location.href = '/download?ready=1';
         });
       });
     </script>

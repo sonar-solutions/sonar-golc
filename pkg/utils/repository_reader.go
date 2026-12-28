@@ -251,6 +251,9 @@ func readFileTotals(path string) (fileTotals, error) {
 		}
 		delete(fields, key)
 	}
+	if len(fields) > 0 {
+		return totals, fmt.Errorf("%s: totals missing, the file is incomplete", path)
+	}
 	return totals, nil
 }
 

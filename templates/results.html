@@ -188,8 +188,8 @@
         </header>
         <input type="search" class="find" id="findNotCounted" placeholder="Find a repository" aria-label="Find a repository that is not counted">
         <div class="list">
-          {{with .NotCounted.Empty}}<section><h3>Empty <em>{{comma (len .)}}</em></h3><ul>{{range .}}{{template "notCountedRow" .}}{{end}}</ul></section>{{end}}
-          {{with .NotCounted.Archived}}<section><h3>Archived <em>{{comma (len .)}}</em></h3><ul>{{range .}}{{template "notCountedRow" .}}{{end}}</ul></section>{{end}}
+          {{with .NotCounted.Empty}}<section><h3>Empty <em>{{comma (len .)}}</em></h3>{{template "notCountedList" .}}</section>{{end}}
+          {{with .NotCounted.Archived}}<section><h3>Archived <em>{{comma (len .)}}</em></h3>{{template "notCountedList" .}}</section>{{end}}
         </div>
       </div>
     </dialog>
@@ -253,7 +253,7 @@
       });
 
       document.getElementById('btnResetSelection').addEventListener('click', () =>
-        applyChange('/api/reset-selection', {}, () => {}, () => { forgetTable(); window.location.reload(); }));
+        applyChange('/api/reset-selection', {}, () => {}, () => { forgetTable(); globalThis.location.reload(); }));
 
       // ─── Table: search, sorting and pages ───────────────────────────────────
       // Every repository stays in the table and only PAGE_SIZE rows are shown, so sorting,
@@ -314,21 +314,24 @@
 
       search.addEventListener('input', () => showPage(1));
       const reviewChanged = document.getElementById('reviewChanged');
+      function reviewOnlyChanged(only) {
+        onlyChanged = only;
+        reviewChanged.textContent = only ? 'Show every repository' : 'Review';
+      }
       if (reviewChanged) {
         reviewChanged.addEventListener('click', () => {
-          onlyChanged = !onlyChanged;
-          reviewChanged.textContent = onlyChanged ? 'Show every repository' : 'Review';
+          reviewOnlyChanged(!onlyChanged);
           showPage(1);
         });
       }
 
-      // The page, sort and search survive the reload a change causes. The row order is kept
+      // The page, sort, search and Review filter survive the reload a change causes. The row order is kept
       // for that one reload only: the server ranks repositories by their recounted lines, so
       // without it a change would move the row away from where the user was looking. A
       // refresh or a new scan gets the server's ranking again.
       function saveTableState(keepOrder) {
         try {
-          const state = {page: currentPage, column: currentSort.column, direction: currentSort.direction, search: search.value};
+          const state = {page: currentPage, column: currentSort.column, direction: currentSort.direction, search: search.value, onlyChanged: onlyChanged};
           if (keepOrder) state.order = repositoryRows().map(row => row.dataset.key);
           sessionStorage.setItem(TABLE_STATE_KEY, JSON.stringify(state));
         } catch (e) { /* storage unavailable: the page works, it just forgets */ }
@@ -338,7 +341,7 @@
       }
       function reloadKeepingRows() {
         saveTableState(true);
-        window.location.reload();
+        globalThis.location.reload();
       }
       function loadTableState() {
         try { return JSON.parse(sessionStorage.getItem(TABLE_STATE_KEY) || 'null'); } catch (e) { return null; }
@@ -409,6 +412,7 @@
 
       const saved = loadTableState();
       if (saved) search.value = saved.search || '';
+      if (saved && saved.onlyChanged && reviewChanged) reviewOnlyChanged(true);
       if (saved && saved.column && restoreRowOrder(saved.order)) {
         currentSort = {column: saved.column, direction: saved.direction};
         showSortArrow();
@@ -445,7 +449,7 @@
 
 {{define "language"}}
         <label class="lang{{if .Excluded}} off{{end}}" title="{{if .OnlyDeselected}}Only in repositories that are left out{{else if .PartlyExcluded}}{{.CountedLinesF}} of {{.CodeLinesF}} lines count: {{plural .ExcludedInRepos "repository"}} left it out{{else}}{{.Language}}: {{comma .CodeLines}} lines{{end}}">
-          <input type="checkbox" autocomplete="off" class="sw lang-toggle" role="switch" value="{{.Language}}" aria-label="Count {{.Language}} in every repository"{{if not .Excluded}} checked{{end}}>
+          <input type="checkbox" autocomplete="off" class="sw lang-toggle" value="{{.Language}}" aria-label="Count {{.Language}} in every repository"{{if not .Excluded}} checked{{end}}>
           <span class="name">{{.Language}}</span>
           {{if .Excluded}}<span class="val"><b>{{.CodeLinesF}}</b></span>
           {{else}}<span class="val"><b>{{.CountedLinesF}}</b><em>{{share .Percentage}}</em></span>
@@ -457,4 +461,4 @@
      alone. The rest are on its page. */}}
 {{define "languageChips"}}{{range topChips .}}<label class="chip{{if .Excluded}} excluded{{end}}" title="{{if and .Excluded $.Deselected}}Switch on to count {{.Language}} and select {{$.Repository}} again{{else if .Excluded}}Left out of {{$.Repository}}{{else}}Untick to leave {{.Language}} out of {{$.Repository}}{{end}}"><input type="checkbox" autocomplete="off" class="repo-lang-toggle" data-key="{{$.Key}}" value="{{.Language}}" aria-label="Count {{.Language}} in {{$.Repository}}"{{if not .Excluded}} checked{{end}}> {{.Language}} <small>{{.CodeLinesF}}</small></label>{{else}}<span class="muted">&mdash;</span>{{end}}{{with moreLanguages .}}<a class="small" href="/repository/{{$.Repository}}/{{$.Branch}}" title="See every language of {{$.Repository}}">+{{.}}</a>{{end}}{{end}}
 
-{{define "notCountedRow"}}<li><span>{{with .Org}}{{.}} / {{end}}{{.Repository}}</span>{{with .LastPush}}<em>last push {{.}}</em>{{end}}</li>{{end}}
+{{define "notCountedList"}}<ul>{{range .}}<li><span>{{with .Org}}{{.}} / {{end}}{{.Repository}}</span>{{with .LastPush}}<em>last push {{.}}</em>{{end}}</li>{{end}}</ul>{{end}}
