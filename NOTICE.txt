@@ -38,3 +38,9 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+----------------------------------------------------------------------
+
+The brand icons in templates/launcher.html are from Font Awesome Free
+5.15.4 (https://fontawesome.com), Copyright Fonticons, Inc., licensed
+under CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/).
