@@ -1751,7 +1751,7 @@ func runGolcInProcess(platform string) {
 		startTime = time.Now()
 		projects, err := getbibucketdc.GetProjectBitbucketList(platformConfig, fileexclusionEX)
 		if err != nil {
-			logger.Errorf("❌ Error Get Info Projects in Bitbucket server '%s' : ", err)
+			logger.Errorf("❌ Bitbucket Data Center: %v", err)
 			exitGolc(1)
 		}
 
