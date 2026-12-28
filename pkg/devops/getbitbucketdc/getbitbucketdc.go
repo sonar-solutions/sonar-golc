@@ -693,7 +693,7 @@ func determineProjectsAndRepos(platformConfig map[string]interface{}, exclusionL
 				continue
 			}
 			oneRepo, ferr := fetchOneRepos(fmt.Sprintf("%s/%s/repos/%s", bitbucketURL, project, repoName), platformConfig["AccessToken"].(string), exclusionList)
-			if errors.Is(ferr, errTokenRejected) {
+			if errors.Is(ferr, utils.ErrTokenRejected) {
 				spin.Stop()
 				return nil, nil, ferr
 			}
@@ -883,10 +883,6 @@ func fetchProjects(url, accessToken string, isProjectResponse bool) (interface{}
 	return projectsResp, nil
 }
 
-// errTokenRejected means the server refused the access token itself, so every other
-// request of the run would be refused too.
-var errTokenRejected = errors.New("the server rejected the access token, check that it is correct and has not expired")
-
 // fetchJSON sends an authenticated GET request and decodes the reply into result. Any
 // status other than 200 is an error. An error reply is valid JSON too, and decoding it as
 // a page of results gives an empty page that is not the last one: the caller would then
@@ -930,7 +926,7 @@ func refusedRequestError(status int, body []byte) error {
 
 	switch status {
 	case http.StatusUnauthorized:
-		return fmt.Errorf("%w (%s)", errTokenRejected, detail)
+		return fmt.Errorf("%w (%s)", utils.ErrTokenRejected, detail)
 	case http.StatusForbidden:
 		return fmt.Errorf("the access token does not have the required permissions (%s)", detail)
 	case http.StatusNotFound:

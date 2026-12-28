@@ -3,6 +3,7 @@ package getbibucket
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -688,6 +689,68 @@ func TestGetProjectBitbucketListCloudURLSlash(t *testing.T) {
 		}
 		if len(requested) == 0 || requested[0] != "/2.0/workspaces/ws/projects" {
 			t.Errorf("requests with slash %q = %v, want /2.0/workspaces/ws/projects first", slash, requested)
+		}
+	}
+}
+
+// TestRefusedCredentialsAreReportedForEverySelection checks that wrong credentials are
+// named as the cause however the scan was narrowed down, after a single request and on one
+// line, because the web UI only shows the last line of the log. The replies are the ones
+// Bitbucket Cloud sends: a wrong token gets a 401, a malformed one a 503 HTML page.
+func TestRefusedCredentialsAreReportedForEverySelection(t *testing.T) {
+	replies := []struct {
+		status int
+		body   string
+		want   error
+	}{
+		{http.StatusUnauthorized, "", utils.ErrTokenRejected},
+		{http.StatusUnauthorized, `{"type":"error","error":{"message":"Token is invalid"}}`, utils.ErrTokenRejected},
+		{http.StatusServiceUnavailable, "<!DOCTYPE html>\n<html><head>\n<meta name=\"details\" content=\"ext_authz_error\">\n</head></html>", errCredentialsNotVerified},
+	}
+	selections := [][2]string{{"", ""}, {"PRJ", ""}, {"", "repo-a, repo-b"}}
+
+	for _, reply := range replies {
+		for _, selection := range selections {
+			requests := 0
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests++
+				w.WriteHeader(reply.status)
+				fmt.Fprint(w, reply.body)
+			}))
+
+			_, _, err := getProjectsToAnalyse("ws", selection[0], selection[1], "bad", "me@example.com", srv.URL+"/2.0/", utils.NewExclusionList(nil, nil))
+			srv.Close()
+
+			if !errors.Is(err, reply.want) {
+				t.Errorf("HTTP %d, selection %v: error = %v, want %v", reply.status, selection, err, reply.want)
+				continue
+			}
+			if strings.Contains(err.Error(), "\n") {
+				t.Errorf("HTTP %d, selection %v: the error spans several lines: %q", reply.status, selection, err)
+			}
+			if requests != 1 {
+				t.Errorf("HTTP %d, selection %v: sent %d requests, want 1", reply.status, selection, requests)
+			}
+		}
+	}
+}
+
+func TestRefusedRequestErrorOtherStatuses(t *testing.T) {
+	cases := []struct {
+		status     int
+		body, want string
+	}{
+		{http.StatusNotFound, `{"error":{"message":"No workspace with identifier 'ws'."}}`, "HTTP 404: No workspace with identifier 'ws'."},
+		{http.StatusBadGateway, "<html>\n<body>Bad\ngateway</body></html>", "HTTP 502: Bad gateway"},
+		{http.StatusServiceUnavailable, "", "HTTP 503"},
+	}
+	for _, tc := range cases {
+		err := refusedRequestError(tc.status, []byte(tc.body))
+		if err.Error() != tc.want {
+			t.Errorf("refusedRequestError(%d) = %q, want %q", tc.status, err, tc.want)
+		}
+		if isCredentialsError(err) {
+			t.Errorf("HTTP %d was blamed on the credentials", tc.status)
 		}
 	}
 }

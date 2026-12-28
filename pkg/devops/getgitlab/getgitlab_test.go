@@ -2,6 +2,7 @@ package getgitlab
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -13,6 +14,7 @@ import (
 
 	"fmt"
 
+	"github.com/SonarSource-Demos/sonar-golc/pkg/utils"
 	"github.com/briandowns/spinner"
 	"github.com/xanzy/go-gitlab"
 )
@@ -1112,5 +1114,46 @@ func TestGitlabAPIURLWithAndWithoutTrailingSlash(t *testing.T) {
 		if got, want := gitlabAPIURL(cfg), "https://gitlab.example.com/api/v4"; got != want {
 			t.Errorf("gitlabAPIURL(%q) = %q, want %q", serverURL, got, want)
 		}
+	}
+}
+
+// TestRejectedTokenStopsTheListing covers every way of narrowing the scan down: each one
+// skips what it cannot read, so without the token check a wrong token was reported as
+// missing groups or projects.
+func TestRejectedTokenStopsTheListing(t *testing.T) {
+	t.Chdir(t.TempDir())
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		fmt.Fprint(w, `{"message":"401 Unauthorized"}`)
+	}))
+	defer ts.Close()
+
+	for _, selection := range [][2]string{{"", ""}, {"group", ""}, {"group", "project"}} {
+		_, err := GetRepoGitLabList(map[string]interface{}{
+			"Url": ts.URL, "Baseapi": "api/", "Apiver": "v4", "AccessToken": "bad", "Period": float64(-1),
+			"Organization": selection[0], "Project": selection[1], "Branch": "", "DefaultBranch": true,
+		}, "0")
+		if !errors.Is(err, utils.ErrTokenRejected) {
+			t.Errorf("selection %v: error = %v, want the rejected token", selection, err)
+		}
+	}
+}
+
+// Only a rejected token may stop the run here. A token that cannot read its own user is
+// unusual but can still list projects.
+func TestCheckTokenIgnoresOtherFailures(t *testing.T) {
+	for _, status := range []int{http.StatusOK, http.StatusForbidden, http.StatusNotFound} {
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(status)
+			fmt.Fprint(w, `{}`)
+		}))
+		client, err := gitlab.NewClient("token", gitlab.WithBaseURL(ts.URL))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := checkToken(client); err != nil {
+			t.Errorf("HTTP %d: checkToken = %v, want nil", status, err)
+		}
+		ts.Close()
 	}
 }

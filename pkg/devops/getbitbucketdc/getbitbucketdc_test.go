@@ -628,7 +628,7 @@ func TestRefusedRequestStopsTheListing(t *testing.T) {
 				if want := fmt.Sprintf("HTTP %d: Authentication failed", status); !strings.Contains(err.Error(), want) {
 					t.Errorf("error = %q, want it to contain %q", err, want)
 				}
-				if got := errors.Is(err, errTokenRejected); got != (status == http.StatusUnauthorized) {
+				if got := errors.Is(err, utils.ErrTokenRejected); got != (status == http.StatusUnauthorized) {
 					t.Errorf("reported as a rejected token = %v for HTTP %d", got, status)
 				}
 			})
@@ -653,7 +653,7 @@ func TestRejectedTokenIsReportedForEverySelection(t *testing.T) {
 		}, el, ts.URL, newTestSpinner())
 		ts.Close()
 
-		if !errors.Is(err, errTokenRejected) {
+		if !errors.Is(err, utils.ErrTokenRejected) {
 			t.Errorf("selection %v: error = %v, want the rejected token", selection, err)
 		}
 		if requests != 1 {

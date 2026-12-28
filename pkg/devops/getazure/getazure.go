@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -90,8 +89,6 @@ type ParamsProjectAzure struct {
 type ExclusionRepos map[string]bool
 
 const PrefixMsg = "Get Project(s)..."
-const MessageErro1 = "/\n❌ Failed to list projects for organization %s: %v\n"
-const MessageErro2 = "/\n❌ Failed to list project for organization %s: %v\n"
 const Message1 = "\t✅ The number of %s found is: %d\n"
 const Message2 = "\t   Analysis top branch(es) in project <%s> ..."
 const Message3 = "\r\t\t✅ %d Project: %s - Number of branches: %d - largest Branch: %s "
@@ -264,12 +261,14 @@ func GetRepoAzureList(platformConfig map[string]interface{}, exclusionFile strin
 	// Create a client to interact with the Core area
 	coreClient, err := core.NewClient(ctx, connection)
 	if err != nil {
-		log.Fatal(err)
+		spin.Stop()
+		return nil, describeAzureError(err, ApiURL, username)
 	}
 
 	gitClient, err := git.NewClient(ctx, connection)
 	if err != nil {
-		loggers.Fatalf("Error creating Git client: %v", err)
+		spin.Stop()
+		return nil, describeAzureError(err, ApiURL, username)
 	}
 
 	azureConnect := AzureConnect{
@@ -284,7 +283,7 @@ func GetRepoAzureList(platformConfig map[string]interface{}, exclusionFile strin
 
 		if err != nil {
 			spin.Stop()
-			loggers.Fatalf(MessageErro1, platformConfig["Organization"].(string), err)
+			return nil, fmt.Errorf("failed to list projects: %w", err)
 		}
 		spin.Stop()
 		spin1 := spinner.New(spinner.CharSets[35], 100*time.Millisecond)
@@ -305,7 +304,7 @@ func GetRepoAzureList(platformConfig map[string]interface{}, exclusionFile strin
 		projects, exludedprojects, err := getProjectByName(ctx, coreClient, platformConfig["Project"].(string), exclusionList, ApiURL, username)
 		if err != nil {
 			spin.Stop()
-			log.Fatalf(MessageErro2, platformConfig["Organization"].(string), err)
+			return nil, fmt.Errorf("failed to get project %s: %w", platformConfig["Project"].(string), err)
 		}
 
 		spin.Stop()

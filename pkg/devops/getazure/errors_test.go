@@ -3,8 +3,13 @@ package getazure
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/SonarSource-Demos/sonar-golc/pkg/utils"
 )
 
 // htmlDecodeError reproduces what the Azure SDK produces when a server answers an API call
@@ -113,5 +118,44 @@ func TestDescribeAzureErrorRecognisesTheFlattenedForm(t *testing.T) {
 	if !isHTMLResponse(errors.New(
 		"unable to parse response: invalid character '<' looking for beginning of value")) {
 		t.Error("the flattened form was not recognised, so the message stays unexplained")
+	}
+}
+
+// A refused login has to come back as an error on a single line: the engine logs it last and
+// the web UI shows only that line. It used to end the process from inside the listing.
+func TestGetRepoAzureListReturnsARefusedLogin(t *testing.T) {
+	t.Chdir(t.TempDir())
+
+	for _, project := range []string{"", "my-project"} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/html")
+			fmt.Fprint(w, "<html><body>Sign In</body></html>")
+		}))
+
+		_, err := GetRepoAzureList(map[string]interface{}{
+			"Url": srv.URL, "Organization": "org", "AccessToken": "bad", "Users": "", "Project": project,
+		}, "0")
+		srv.Close()
+
+		if err == nil {
+			t.Fatalf("project %q: expected an error", project)
+		}
+		if !strings.Contains(err.Error(), "not authenticated") || strings.Contains(err.Error(), "\n") {
+			t.Errorf("project %q: want one line naming the login as the cause, got %q", project, err)
+		}
+	}
+}
+
+// Azure DevOps Services names an unknown user when it rejects a token. The token is what the
+// person can fix, so the message has to name it and keep the original code for support.
+func TestDescribeAzureErrorNamesARejectedToken(t *testing.T) {
+	original := errors.New("TF400813: The user 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa' is not authorized to access this resource.")
+
+	got := describeAzureError(original, "https://dev.azure.com/my-org", "")
+	if !errors.Is(got, utils.ErrTokenRejected) || !errors.Is(got, original) {
+		t.Errorf("want the rejected token with the original error kept, got: %v", got)
+	}
+	if got := describeAzureError(original, "https://tfs.corp.example/DefaultCollection", "DOMAIN\\jsmith"); got != original {
+		t.Errorf("no token was used with Windows authentication, so none may be blamed; got: %v", got)
 	}
 }

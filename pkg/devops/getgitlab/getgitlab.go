@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
 	"strings"
 	"time"
@@ -813,6 +814,18 @@ func gitlabAPIURL(platformConfig map[string]interface{}) string {
 	return utils.ServerURL(platformConfig["Url"].(string)) + platformConfig["Baseapi"].(string) + platformConfig["Apiver"].(string)
 }
 
+// checkToken returns an error when GitLab rejects the access token. The listing that follows
+// skips every group or project it cannot read, so a rejected token would end up reported as
+// missing projects. Any other failure is left to the listing, which knows what it asked for.
+func checkToken(client *gitlab.Client) error {
+	_, resp, err := client.Users.CurrentUser()
+	if err != nil && resp != nil && resp.StatusCode == http.StatusUnauthorized {
+		return fmt.Errorf("%w (HTTP %d)", utils.ErrTokenRejected, resp.StatusCode)
+	}
+
+	return nil
+}
+
 func GetRepoGitLabList(platformConfig map[string]interface{}, exclusionfile string) ([]ProjectBranch, error) {
 
 	var projectBranches []ProjectBranch
@@ -847,6 +860,10 @@ func GetRepoGitLabList(platformConfig map[string]interface{}, exclusionfile stri
 	gitlabClient, err := gitlab.NewClient(platformConfig["AccessToken"].(string), gitlab.WithBaseURL(ApiURL))
 	if err != nil {
 		loggers.Fatalf("❌ Failed to create client: %v", err)
+	}
+	if err := checkToken(gitlabClient); err != nil {
+		spin.Stop()
+		return nil, err
 	}
 
 	orgs := getOrganizationsFromConfig(platformConfig)

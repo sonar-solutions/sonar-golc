@@ -825,12 +825,16 @@ func runAnalysis(platformKey string) {
 }
 
 // failureMessage explains a failed analysis. When the last line GoLC printed is
-// an error log line ("[2026-12-07 10:00:00] ERROR ❌ <reason>"), that reason is
+// an ERROR or FATAL log line ("[2026-12-07 10:00:00] ERROR ❌ <reason>"), that reason is
 // why GoLC stopped, so it is shown instead of the bare exit status. Anything
 // else printed last (a crash trace, an info line) keeps the exit status, since
 // an earlier, unrelated error line would be misleading.
 func failureMessage(lastLine string, exitErr error) string {
-	_, reason, ok := strings.Cut(stripANSI(lastLine), "] ERROR ")
+	line := stripANSI(lastLine)
+	_, reason, ok := strings.Cut(line, "] ERROR ")
+	if !ok {
+		_, reason, ok = strings.Cut(line, "] FATAL ")
+	}
 	reason = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(reason), "❌"))
 	if !ok || reason == "" {
 		return "Analysis failed: " + exitErr.Error()

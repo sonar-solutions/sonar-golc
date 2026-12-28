@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+
+	"github.com/SonarSource-Demos/sonar-golc/pkg/utils"
 )
 
 // When authentication fails, Azure DevOps Server does not answer with JSON. IIS returns its
@@ -26,7 +28,14 @@ import (
 // describeAzureError rewrites the HTML-decoded-as-JSON error into one that names the likely
 // cause. Any other error is returned unchanged - guessing about errors that already read
 // clearly would only add noise.
+//
+// Azure DevOps Services does answer in JSON, but a rejected token comes back as "TF400813:
+// The user 'aaaaaaaa-...' is not authorized to access this resource", about a user nobody
+// knows. That one is reported as the rejected token it is.
 func describeAzureError(err error, apiURL, username string) error {
+	if err != nil && username == "" && strings.Contains(err.Error(), "TF400813") {
+		return fmt.Errorf("%w, and that it was created for this organization (%w)", utils.ErrTokenRejected, err)
+	}
 	if err == nil || !isHTMLResponse(err) {
 		return err
 	}

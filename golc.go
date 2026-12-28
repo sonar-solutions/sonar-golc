@@ -1682,9 +1682,8 @@ func runGolcInProcess(platform string) {
 
 		gitproject, err := getazure.GetRepoAzureList(platformConfig, fileexclusionEX)
 		if err != nil {
-			//fmt.Printf(errorMessageRepos, platformConfig["Organization"].(string), err)
-			logger.Errorf(errorMessageRepos, platformConfig["Organization"].(string), err)
-			return
+			logger.Errorf("❌ Azure DevOps: %v", err)
+			exitGolc(1)
 		}
 
 		if len(gitproject) == 0 {
@@ -1729,8 +1728,8 @@ func runGolcInProcess(platform string) {
 
 		gitproject, err := getgitlab.GetRepoGitLabList(platformConfig, fileexclusionEX)
 		if err != nil {
-			logger.Errorf(errorMessageRepos, platformConfig["Organization"].(string), err)
-			return
+			logger.Errorf("❌ GitLab: %v", err)
+			exitGolc(1)
 		}
 
 		if len(gitproject) == 0 {
@@ -1774,8 +1773,8 @@ func runGolcInProcess(platform string) {
 		projects1, err := getbibucket.GetProjectBitbucketListCloud(platformConfig, fileexclusionEX)
 
 		if err != nil {
-			logger.Errorf("❌ Error Get Info Project(s) in Bitbucket cloud '%v' ", err)
-			return
+			logger.Errorf("❌ Bitbucket Cloud: %v", err)
+			exitGolc(1)
 		}
 		if len(projects1) == 0 {
 			logger.Errorf(errorMessageAnalyse)
