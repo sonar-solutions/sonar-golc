@@ -820,7 +820,6 @@ func GetRepoGitLabList(platformConfig map[string]interface{}, exclusionfile stri
 	var TotalBranches int = 0 // Counter Number of Branches on All Repositories
 	var exclusionList ExclusionRepos
 	var err1 error
-	var totalSize int
 	loggers := utils.SharedLogger()
 
 	excludedProjects := 0
@@ -910,7 +909,6 @@ func GetRepoGitLabList(platformConfig map[string]interface{}, exclusionfile stri
 			largestRepoBranch = branch.MainBranch
 			largesRepo = branch.RepoSlug
 		}
-		totalSize += branch.LargestSize
 	}
 
 	result.NumRepositories = len(projectBranches)

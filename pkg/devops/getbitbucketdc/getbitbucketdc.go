@@ -771,7 +771,7 @@ func ifExistBranches(repoURL, accessToken string) ([]Branch, error) {
 	return branchesResp.Values, nil
 }
 
-func fetchAllProjects(baseURL string, accessToken string, exclusionList *utils.ExclusionList) ([]Project, error) {
+func fetchAllProjects(baseURL, accessToken string, exclusionList *utils.ExclusionList) ([]Project, error) {
 	var allProjects []Project
 	url := baseURL
 	for {
@@ -800,7 +800,7 @@ func fetchAllProjects(baseURL string, accessToken string, exclusionList *utils.E
 	return allProjects, nil
 }
 
-func fetchOnelProjects(url string, accessToken string, exclusionList *utils.ExclusionList) ([]Project, error) {
+func fetchOnelProjects(url, accessToken string, exclusionList *utils.ExclusionList) ([]Project, error) {
 	var allProjects []Project
 	loggers := utils.SharedLogger()
 
@@ -825,7 +825,7 @@ func fetchOnelProjects(url string, accessToken string, exclusionList *utils.Excl
 	return allProjects, nil
 }
 
-func fetchOneRepos(url string, accessToken string, exclusionList *utils.ExclusionList) ([]Repo, error) {
+func fetchOneRepos(url, accessToken string, exclusionList *utils.ExclusionList) ([]Repo, error) {
 	var allRepos []Repo
 	loggers := utils.SharedLogger()
 
@@ -857,7 +857,7 @@ func fetchOneRepos(url string, accessToken string, exclusionList *utils.Exclusio
 	return allRepos, nil
 }
 
-func fetchProjects(url string, accessToken string, isProjectResponse bool) (interface{}, error) {
+func fetchProjects(url, accessToken string, isProjectResponse bool) (interface{}, error) {
 	var projectsResp interface{}
 	loggers := utils.SharedLogger()
 
@@ -918,7 +918,7 @@ func isRepoExcluded(exclusionList *utils.ExclusionList, repo string) bool {
 // fetchAllRepos returns the analyzable repositories for a project along with the
 // number skipped because they are archived or excluded, so the scan summary can
 // report the full breakdown.
-func fetchAllRepos(baseURL string, accessToken string, exclusionList *utils.ExclusionList) ([]Repo, int, int, error) {
+func fetchAllRepos(baseURL, accessToken string, exclusionList *utils.ExclusionList) ([]Repo, int, int, error) {
 	var allRepos []Repo
 	var archivedCount, excludedCount int
 	loggers := utils.SharedLogger()
@@ -960,7 +960,7 @@ func fetchAllRepos(baseURL string, accessToken string, exclusionList *utils.Excl
 	return allRepos, archivedCount, excludedCount, nil
 }
 
-func fetchRepos(url string, accessToken string, isProjectResponse bool) (interface{}, error) {
+func fetchRepos(url, accessToken string, isProjectResponse bool) (interface{}, error) {
 	var reposResp interface{}
 
 	req, err := http.NewRequest("GET", url, nil)
@@ -995,7 +995,7 @@ func fetchRepos(url string, accessToken string, isProjectResponse bool) (interfa
 
 }
 
-func fetchAllBranches(baseURL string, accessToken string) ([]Branch, error) {
+func fetchAllBranches(baseURL, accessToken string) ([]Branch, error) {
 	var allBranches []Branch
 	url := baseURL
 	for {
@@ -1012,7 +1012,7 @@ func fetchAllBranches(baseURL string, accessToken string) ([]Branch, error) {
 	return allBranches, nil
 }
 
-func fetchBranches(url string, accessToken string) (*BranchResponse, error) {
+func fetchBranches(url, accessToken string) (*BranchResponse, error) {
 	loggers := utils.SharedLogger()
 	req, err := http.NewRequest("GET", url, nil)
 	if err != nil {
@@ -1042,7 +1042,7 @@ func fetchBranches(url string, accessToken string) (*BranchResponse, error) {
 	return &branchesResp, nil
 }
 
-func fetchFiles(url string, accessToken string) (*FileResponse, error) {
+func fetchFiles(url, accessToken string) (*FileResponse, error) {
 	req, err := http.NewRequest("GET", url, nil)
 	if err != nil {
 		return nil, err
@@ -1069,7 +1069,7 @@ func fetchFiles(url string, accessToken string) (*FileResponse, error) {
 	return &filesResp, nil
 }
 
-func fetchFileResponse(url string, accessToken string) (FileResponse, error) {
+func fetchFileResponse(url, accessToken string) (FileResponse, error) {
 	req, err := http.NewRequest("GET", url, nil)
 	if err != nil {
 		return FileResponse{}, err

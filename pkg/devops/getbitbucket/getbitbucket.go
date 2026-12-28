@@ -952,7 +952,7 @@ func isRepositoryEmpty(workspace, repoSlug, mainbranch, accessToken, users, bitb
 	return false, nil
 }
 
-func fetchFiles(url string, accessToken string, users string) (*Response1, error) {
+func fetchFiles(url, accessToken, users string) (*Response1, error) {
 	req, err := http.NewRequest("GET", url, nil)
 	if err != nil {
 		return nil, err
@@ -1030,7 +1030,7 @@ func analyzeRepoBranches(parms ParamsProjectBitbucket, repo *bitbucket.Repositor
 	return largestRepoBranch, repoBranches, brsize, nil
 }
 
-func getSingleBranches(parms ParamsProjectBitbucket, singlebranch string, repoSlug string, spin1 *spinner.Spinner) ([]*bitbucket.RepositoryBranch, string, int, error) {
+func getSingleBranches(parms ParamsProjectBitbucket, singlebranch, repoSlug string, spin1 *spinner.Spinner) ([]*bitbucket.RepositoryBranch, string, int, error) {
 
 	var repoBranches1 []*bitbucket.RepositoryBranch
 
