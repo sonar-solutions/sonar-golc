@@ -95,6 +95,7 @@ func (f FileSorter) getResults(summary *scanner.Summary) []Result {
 	for _, result := range summary.Files {
 		results = append(results, Result{
 			Name:       result.Path,
+			Language:   result.Language,
 			Lines:      result.Lines,
 			CodeLines:  result.CodeLines,
 			BlankLines: result.BlankLines,

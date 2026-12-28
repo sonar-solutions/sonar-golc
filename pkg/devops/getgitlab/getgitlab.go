@@ -331,10 +331,12 @@ func processProject(analyzeProject AnalyzeProject, cpt int, spin1 *spinner.Spinn
 
 	if EmptyRepos > 0 {
 		(*emptyRepos)++
+		recordNotCounted(utils.NotCountedEmpty, analyzeProject.Project)
 		return projectBranches, cpt
 	}
 	if ArchivedRepos > 0 {
 		(*archivedRepos)++
+		recordNotCounted(utils.NotCountedArchived, analyzeProject.Project)
 		return projectBranches, cpt
 	}
 	if ExcludedProject > 0 {
@@ -349,6 +351,20 @@ func processProject(analyzeProject AnalyzeProject, cpt int, spin1 *spinner.Spinn
 	return projectBranches, cpt
 }
 
+// recordNotCounted lists a project under its full path, which is what tells same-named
+// projects of different groups apart.
+func recordNotCounted(reason utils.NotCountedReason, project *gitlab.Project) {
+	name := project.PathWithNamespace
+	if name == "" {
+		name = project.Name
+	}
+	var lastActivity time.Time
+	if project.LastActivityAt != nil {
+		lastActivity = *project.LastActivityAt
+	}
+	utils.RecordNotCounted(reason, "", name, lastActivity)
+}
+
 func isProjectExcludedOrInvalid(project *gitlab.Project, exclusionList ExclusionRepos, emptyRepos, archivedRepos *int) (bool, bool, bool) {
 	loggers := utils.SharedLogger()
 	if isExcluded(project.PathWithNamespace, exclusionList) {
@@ -358,12 +374,14 @@ func isProjectExcludedOrInvalid(project *gitlab.Project, exclusionList Exclusion
 
 	if project.EmptyRepo {
 		*emptyRepos++
+		recordNotCounted(utils.NotCountedEmpty, project)
 		loggers.Infof("⏭️  Skipping <%s>: empty repository (no commits)", project.Name)
 		return false, true, false
 	}
 
 	if project.Archived {
 		*archivedRepos++
+		recordNotCounted(utils.NotCountedArchived, project)
 		loggers.Infof("⏭️  Skipping <%s>: archived", project.Name)
 		return false, false, true
 	}

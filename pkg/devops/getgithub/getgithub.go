@@ -356,6 +356,7 @@ func GetReposGithub(parms ParamsReposGithub, ctx context.Context, client *github
 		if repo.GetArchived() {
 			loggers.Debugf("→ repo %s: skipped (archived)", repoName)
 			cptarchiv++
+			utils.RecordNotCounted(utils.NotCountedArchived, parms.Organization, repoName, repo.GetPushedAt().Time)
 			continue
 		}
 		if len(parms.ExclusionList) != 0 && shouldIgnore(repoName, parms.ExclusionList) {
@@ -369,6 +370,7 @@ func GetReposGithub(parms ParamsReposGithub, ctx context.Context, client *github
 		if repoIsEmpty(ctx, client, repo, parms.Organization) {
 			loggers.Infof("\t   ✅ Skipping repository '%s' — detected as empty", repoName)
 			emptyRepo++
+			utils.RecordNotCounted(utils.NotCountedEmpty, parms.Organization, repoName, repo.GetPushedAt().Time)
 		} else {
 			loggers.Debugf("→ repo %s: analyzing", repoName)
 			largestRepoBranch, repoBranches := analyzeRepoBranches(parms, ctx, client, repo, cpt, spin1)
@@ -515,6 +517,7 @@ func processRepositoryBranches(client *github.Client, ctx context.Context, repo 
 
 	if repo.GetArchived() {
 		stats.TotalArchiv++
+		utils.RecordNotCounted(utils.NotCountedArchived, orgName, repo.GetName(), repo.GetPushedAt().Time)
 		return branches, nil
 	}
 
@@ -533,6 +536,7 @@ func processRepositoryBranches(client *github.Client, ctx context.Context, repo 
 	// whose size has not yet been computed is not dropped; see repoIsEmpty).
 	if repoIsEmpty(ctx, client, repo, orgName) {
 		stats.EmptyRepo++
+		utils.RecordNotCounted(utils.NotCountedEmpty, orgName, repoName, repo.GetPushedAt().Time)
 		return branches, nil
 	}
 

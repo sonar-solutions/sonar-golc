@@ -26,6 +26,7 @@ type languageResult struct {
 
 type fileResult struct {
 	File       string
+	Language   string
 	Lines      int
 	BlankLines int
 	Comments   int
@@ -75,9 +76,9 @@ func (j JsonReporter) GenerateReportByFile(summary *sorter.SortedSummary) error 
 	}
 
 	for _, r := range summary.Results {
-		cleanedName := utils.CleanFileName(r.Name)
 		jsonReport.Results = append(jsonReport.Results.([]fileResult), fileResult{
-			File:       cleanedName,
+			File:       r.Name,
+			Language:   r.Language,
 			Lines:      r.Lines,
 			BlankLines: r.BlankLines,
 			Comments:   r.Comments,

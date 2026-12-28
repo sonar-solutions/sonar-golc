@@ -225,6 +225,7 @@ interactively — which exits 1 in a non-TTY. An explicit port also makes
 | One repository's detail page | `/repository/<key>` |
 | Reports (generated on demand) | `/reports/global-report.pdf`, `/reports/repository-summary.csv`, and a `-customized` variant of each |
 | Everything zipped | `/download` |
+| Leave a folder out | `POST /api/repo-folders` with `{"Key":"<key>","Folder":"src/gen","Counted":false}` |
 | Change selection | `POST /api/deselected` with `{"Keys":["<org>__<repo>__<branch>"]}`; `{"Keys":[]}` resets |
 
 Deselection keys are the result-file stem: `<org-or-projectkey>__<repo>__<branch>`, with `/`
@@ -250,58 +251,18 @@ sips --cropOffset 1290 0 -c 300 1500 shot.png --out bar.png   # selection bar + 
 
 ## Driving the page's JavaScript (sorting, checkboxes)
 
-Headless Chrome can't click, and **saving the page and opening it over `file://` does not
-work**: the inline script builds the Chart.js pie chart before it attaches the sort and
-checkbox handlers, so with `/dist/` vendor scripts unreachable it throws early and no
-handler is ever bound. The page looks fine but nothing responds — easy to misread as a
-broken feature.
+`--screenshot` can't click, but Chrome's debugging protocol can, and Node's built-in
+`WebSocket` is all it takes: start Chrome with `--headless=new --remote-debugging-port=9391
+--user-data-dir=<temp>`, read the page's `webSocketDebuggerUrl` from
+`http://127.0.0.1:9391/json`, then send `Runtime.evaluate` to find an element and
+`Input.dispatchMouseEvent` (`mousePressed`, `mouseReleased`) at its position. The same
+connection takes screenshots (`Page.captureScreenshot`) and saves downloads
+(`Browser.setDownloadBehavior`).
 
-Tell them apart by checking whether the page's own JS ran: `#selectionSummary` is empty
-and `#totalCodeLines` still shows the server-rendered `-` when it didn't.
+Things to know:
 
-Instead, proxy the real page and inject a probe, rewriting `/dist/` to absolute URLs on
-the real server so vendor scripts load and the inline script runs normally:
-
-```python
-body = urllib.request.urlopen("http://localhost:8087/").read().decode()
-body = body.replace('src="/dist/', 'src="http://localhost:8087/dist/')
-body = body.replace('href="/dist/', 'href="http://localhost:8087/dist/')
-body = body.replace('</body>', PROBE + '</body>')   # PROBE dispatches clicks, writes results into <pre id="probe">
-```
-
-Then `chrome --headless=new --virtual-time-budget=8000 --dump-dom http://localhost:PROXY/`
-and read the `<pre>` back. Dispatch clicks with
-`el.dispatchEvent(new MouseEvent('click',{bubbles:true}))`.
-
-## Reading PDFs
-
-Assert on content, not just file size. Streams are zlib-deflated, and PDF **escapes
-parentheses** — a naive `\((.*?)\)` stops at `\)` and silently truncates labels like
-`JSON (excl.)`:
-
-```python
-import re, zlib
-raw = open(path,'rb').read(); out = ""
-for m in re.finditer(rb'stream\r?\n(.*?)endstream', raw, re.S):
-    try: out += zlib.decompress(m.group(1)).decode('latin-1')
-    except Exception: pass
-text = "".join(re.findall(r'\(((?:\\.|[^\\()])*)\)', out))
-text = text.replace('\\(','(').replace('\\)',')')
-```
-
-## Gotchas
-
-- A stale `ResultsAll` started by hand keeps the port and silently serves the **old
-  binary** — a rebuild appears to have no effect. `pkill -f ResultsAll` between runs and
-  confirm the port is free. Going through `/api/open-results` avoids this.
-- Reports are generated lazily on first request and cached against a stamp covering the
-  selection *and* the scan identity. To prove regeneration, delete the artifact and
-  request it.
-- `Results/config/` holds the scan's own account of itself — the platform inventory,
-  `analysis_summary.json` (scanned / analyzed / archived / empty / excluded / skipped) and
-  `analysis_skipped.json`. Read it before believing a repository "went missing".
-- `sonar.coverage.exclusions` in `sonar-project.properties` excludes `ResultsAll.go`,
-  `golc.go` and `golc-launcher.go` from coverage, so code reachable only from those files
-  contributes nothing to the new-code coverage gate. Test report logic in `pkg/utils`.
-- The `sonar` CLI and the SonarQube MCP server authenticate separately; the CLI may
-  report "Project not found" while MCP works (different org).
+- Every change reloads the page. Wait for `document.readyState` and for `#status` to stop
+  saying "Recounting…" before reading a figure.
+- Leaving out the last thing counted in a repository opens a `confirm()`: answer it with
+  `Page.handleJavaScriptDialog`, or the page hangs. The 409 logged with it is expected.
+- The dashboard reads `Results/` at startup. Restart it after editing those files by hand.

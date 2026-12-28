@@ -110,12 +110,9 @@ func TestPageHoldsOutJSONAndYAMLByDefault(t *testing.T) {
 	if got := repoRow(t, pd, repoKeep).CodeLines; got != 1100 {
 		t.Errorf("keep CodeLines = %d, want 1100 (Go + Kubernetes)", got)
 	}
-	if !pd.ExcludedLanguagesIsDefault || strings.Join(pd.ExcludedLanguages, ",") != "JSON,YAML" {
-		t.Errorf("ExcludedLanguages = %v (default %v), want the default JSON,YAML",
-			pd.ExcludedLanguages, pd.ExcludedLanguagesIsDefault)
-	}
-	if pd.ExcludedLanguagesCodeLines != utils.FormatCodeLines(500) {
-		t.Errorf("ExcludedLanguagesCodeLines = %q, want 500", pd.ExcludedLanguagesCodeLines)
+	if pd.SelectionActive || len(pd.DefaultLeftOutLanguages()) != 2 || len(pd.LeftOutLanguages()) != 0 {
+		t.Errorf("active %v, left out by default %+v and by the user %+v; want JSON and YAML by default only",
+			pd.SelectionActive, pd.DefaultLeftOutLanguages(), pd.LeftOutLanguages())
 	}
 }
 
@@ -145,8 +142,8 @@ func TestApplyLanguageExclusionRecountsEveryTotal(t *testing.T) {
 	if languageRow(t, pd, "YAML").Excluded {
 		t.Error("YAML should be counted after switching it on")
 	}
-	if pd.NoteLOCExcluded != "Excluded from the total: JSON." {
-		t.Errorf("NoteLOCExcluded = %q", pd.NoteLOCExcluded)
+	if !pd.LeftOut.More || pd.LeftOut.Added != "YAML" {
+		t.Errorf("LeftOut = %+v, want YAML added to the full scan", pd.LeftOut)
 	}
 
 	// The selection is persisted, so a restarted dashboard shows the same totals.
@@ -170,9 +167,9 @@ func TestApplyLanguageExclusionCanCountEverything(t *testing.T) {
 	if err != nil {
 		t.Fatalf("loadApplicationData: %v", err)
 	}
-	if pd.GlobalReport.TotalLinesOfCode != everythingLOC || len(pd.ExcludedLanguages) != 0 {
+	if pd.GlobalReport.TotalLinesOfCode != everythingLOC || len(pageExclusion(pd)) != 0 {
 		t.Errorf("after reload: total %q, excluded %v; want %q and none",
-			pd.GlobalReport.TotalLinesOfCode, pd.ExcludedLanguages, everythingLOC)
+			pd.GlobalReport.TotalLinesOfCode, pageExclusion(pd), everythingLOC)
 	}
 }
 
@@ -349,12 +346,8 @@ func TestLanguageSelectionProducesCustomizedReports(t *testing.T) {
 
 	// Offered on the page even though no repository is deselected.
 	out := renderTemplate(t, snapshot())
-	if !strings.Contains(out, "global-report-customized.pdf") ||
-		!strings.Contains(out, "Current selection &mdash; JSON excluded") {
-		t.Error("the reports menu should offer the selection reports for a language change")
-	}
-	if !strings.Contains(out, "all 2 repositories, default languages") {
-		t.Error("the reports menu should say the full scan uses the default languages")
+	if !strings.Contains(out, "Added by you:</b> YAML.") || !strings.Contains(out, "300 lines more than the full scan") {
+		t.Error("the page should say a language was added to the full scan")
 	}
 }
 
@@ -400,8 +393,8 @@ func TestReturningToDefaultLanguagesRemovesCustomizedReports(t *testing.T) {
 	if _, err := os.Stat(customizedVariant.globalPDFPath()); !os.IsNotExist(err) {
 		t.Errorf("returning to the default languages should remove the customized reports (err=%v)", err)
 	}
-	if strings.Contains(renderTemplate(t, snapshot()), "global-report-customized.pdf") {
-		t.Error("with no selection the menu should offer only the full scan")
+	if strings.Contains(renderTemplate(t, snapshot()), `id="leftOut"`) {
+		t.Error("with no selection the page should not say anything was changed")
 	}
 }
 
@@ -433,7 +426,7 @@ func TestRepositoryDetailFollowsLanguageSelection(t *testing.T) {
 	}
 }
 
-func TestLanguageCardRendersSwitches(t *testing.T) {
+func TestLanguagePanelRendersSwitches(t *testing.T) {
 	setupLanguageFixture(t)
 	pd, err := loadApplicationData()
 	if err != nil {
@@ -442,32 +435,33 @@ func TestLanguageCardRendersSwitches(t *testing.T) {
 	out := renderTemplate(t, pd)
 
 	for _, want := range []string{
-		`id="langSelectionSummary"`,
-		`class="form-check-input lang-toggle"`,
-		`value="YAML" aria-label="Count YAML in the total">`, // excluded: rendered unchecked
-		`value="Go" aria-label="Count Go in the total" checked>`,
-		`lang-bar-row lang-excluded`,
-		`lang-excluded-badge`,
+		`value="YAML" aria-label="Count YAML in every repository">`, // left out: rendered off
+		`value="Go" aria-label="Count Go in every repository" checked>`,
+		"Not counted, same as SonarQube by default",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("rendered page missing %q", want)
 		}
 	}
-	// On the defaults there is nothing to reset to.
-	if strings.Contains(out, `id="btnResetLanguages"`) {
-		t.Error("the reset link should only appear once the selection differs from the defaults")
-	}
-	// Excluded languages are left out of the chart, which shows what the total is made of.
-	if chart := out[strings.Index(out, "labels: ["):]; strings.Contains(chart[:strings.Index(chart, "]")], `"YAML"`) {
-		t.Error("an excluded language should not appear in the chart")
+	if strings.Contains(out, "<h3>Left out by you</h3>") {
+		t.Error("with nothing switched off there is no group for it")
 	}
 
-	if _, err := applyLanguageExclusion([]string{"JSON"}); err != nil {
+	// A language the user switches off is not mistaken for one of SonarQube's defaults.
+	if _, err := applyLanguageExclusion([]string{"JSON", "YAML", "Go"}); err != nil {
 		t.Fatalf(msgApplyLanguages, err)
 	}
-	out = renderTemplate(t, snapshot())
-	if !strings.Contains(out, `id="btnResetLanguages"`) {
-		t.Error("the reset link should appear once the selection differs from the defaults")
+	pd = snapshot()
+	if left := pd.LeftOutLanguages(); len(left) != 1 || left[0].Language != "Go" {
+		t.Errorf("LeftOutLanguages() = %+v, want Go alone", left)
+	}
+	for _, lang := range pd.DefaultLeftOutLanguages() {
+		if lang.Language == "Go" {
+			t.Error("Go is listed as left out by default")
+		}
+	}
+	if out = renderTemplate(t, pd); !strings.Contains(out, "<h3>Left out by you</h3>") {
+		t.Error("a language switched off should be listed as left out by the user")
 	}
 }
 
@@ -507,36 +501,12 @@ func TestResetKeepsDefaultsTheScanDidNotFind(t *testing.T) {
 		t.Fatalf(msgApplyLanguages, err)
 	}
 	pd := snapshot()
-	if !pd.ExcludedLanguagesIsDefault {
+	if !utils.LoadLanguageExclusion(resultsBaseDir).IsDefault() {
 		t.Errorf("after a reset the selection should be the default, got %v", utils.LoadLanguageExclusion(resultsBaseDir).Languages())
 	}
-	// Nothing the scan found is excluded, so the summary names nothing.
-	if len(pd.ExcludedLanguages) != 0 {
-		t.Errorf("ExcludedLanguages = %v, want none of this scan's languages", pd.ExcludedLanguages)
-	}
-	if out := renderTemplate(t, pd); !strings.Contains(out, "Every language is counted in the total.") {
-		t.Error("the summary should say every scanned language counts")
-	}
-}
-
-func TestSelectionLabel(t *testing.T) {
-	def := utils.DefaultLanguageExclusion()
-	cases := []struct {
-		deselected int
-		excluded   utils.LanguageExclusion
-		present    []string
-		want       string
-	}{
-		{0, def, []string{"YAML"}, ""},
-		{1, def, []string{"YAML"}, "1 repository deselected"},
-		{3, def, nil, "3 repositories deselected"},
-		{0, utils.NewLanguageExclusion([]string{"JSON"}), []string{"JSON"}, "JSON excluded"},
-		{2, utils.NewLanguageExclusion(nil), nil, "2 repositories deselected · every language counted"},
-	}
-	for _, c := range cases {
-		if got := selectionLabel(c.deselected, c.excluded, c.present); got != c.want {
-			t.Errorf("selectionLabel(%d, %v, %v) = %q, want %q", c.deselected, c.excluded.Languages(), c.present, got, c.want)
-		}
+	// Nothing the scan found is left out, so there is no group for it.
+	if out := renderTemplate(t, pd); strings.Contains(out, "Not counted, same as SonarQube") {
+		t.Error("the page lists languages as not counted when every one it found counts")
 	}
 }
 
@@ -576,8 +546,8 @@ func TestLanguageOnlyInDeselectedReposKeepsItsSwitch(t *testing.T) {
 		t.Fatalf("JSON row = %+v, want a zero-line, excluded row flagged as only in deselected repos", jsonRow)
 	}
 	out := renderTemplate(t, pd)
-	if !strings.Contains(out, `value="JSON" aria-label="Count JSON in the total">`) ||
-		!strings.Contains(out, "only in deselected repositories") {
+	if !strings.Contains(out, `value="JSON" aria-label="Count JSON in every repository">`) ||
+		!strings.Contains(out, "Only in repositories that are left out") {
 		t.Error("a language found only in deselected repositories should still get a switch")
 	}
 
@@ -597,11 +567,6 @@ func TestLanguageOnlyInDeselectedReposKeepsItsSwitch(t *testing.T) {
 	if got := snapshot().GlobalReport.TotalLinesOfCode; got != utils.FormatCodeLines(1000) {
 		t.Errorf("TotalLinesOfCode = %q, want 1.00K (Go only: Java and JSON excluded)", got)
 	}
-	// Such a language is not drawn in the chart: it contributes nothing to the total.
-	chart := out[strings.Index(out, "labels: ["):]
-	if strings.Contains(chart[:strings.Index(chart, "]")], `"JSON"`) {
-		t.Error("a language only in deselected repositories should not appear in the chart")
-	}
 }
 
 func TestResetReachesDefaultsWithLanguagesOnlyInDeselectedRepos(t *testing.T) {
@@ -614,7 +579,7 @@ func TestResetReachesDefaultsWithLanguagesOnlyInDeselectedRepos(t *testing.T) {
 	if _, err := applyLanguageExclusion(utils.DefaultExcludedLanguages); err != nil {
 		t.Fatalf(msgApplyLanguages, err)
 	}
-	if !snapshot().ExcludedLanguagesIsDefault {
+	if !utils.LoadLanguageExclusion(resultsBaseDir).IsDefault() {
 		t.Errorf("reset landed on %v, want the defaults", utils.LoadLanguageExclusion(resultsBaseDir).Languages())
 	}
 }

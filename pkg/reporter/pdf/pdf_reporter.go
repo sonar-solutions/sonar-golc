@@ -102,9 +102,8 @@ func (p PdfReporter) GenerateReportByFile(summary *sorter.SortedSummary) error {
 	}
 
 	for _, r := range summary.Results {
-		cleanedName := utils.CleanFileName(r.Name)
 		pdfReport.Results = append(pdfReport.Results.([]fileResult), fileResult{
-			File:       cleanedName,
+			File:       r.Name,
 			Lines:      r.Lines,
 			BlankLines: r.BlankLines,
 			Comments:   r.Comments,

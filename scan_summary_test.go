@@ -5,7 +5,6 @@ package main
 
 import (
 	"bytes"
-	"html/template"
 	"strings"
 	"testing"
 
@@ -45,59 +44,61 @@ func TestBuildScanSummaryView(t *testing.T) {
 
 func renderTemplate(t *testing.T, pd PageData) string {
 	t.Helper()
-	tmpl := template.Must(template.New("index").Funcs(template.FuncMap{
-		"add": func(a, b int) int { return a + b },
-	}).Parse(htmlTemplate))
+	return renderPage(t, "results.html", pd)
+}
+
+// renderPage renders a page exactly as its handler does.
+func renderPage(t *testing.T, name string, data any) string {
+	t.Helper()
 	var buf bytes.Buffer
-	if err := tmpl.Execute(&buf, pd); err != nil {
+	if err := pageTemplates.ExecuteTemplate(&buf, name, data); err != nil {
 		t.Fatalf("template execution failed: %v", err)
 	}
 	return buf.String()
 }
 
-func TestScanSummaryTemplateRenders(t *testing.T) {
-	out := renderTemplate(t, PageData{
-		ScanSummary: &ScanSummaryView{Scanned: 20, Analyzed: 6, Archived: 2, Empty: 3, Excluded: 5, Skipped: 4},
-	})
-	if !strings.Contains(out, "Scan Summary") {
-		t.Error("rendered page should contain the Scan Summary heading")
+func TestFoundLine(t *testing.T) {
+	tests := []struct {
+		name    string
+		summary *ScanSummaryView
+		want    string
+	}{
+		{"no summary", nil, ""},
+		{"everything counted", &ScanSummaryView{Scanned: 6, Analyzed: 6}, ""},
+		{"only what happened is named", &ScanSummaryView{Scanned: 1139, Analyzed: 626, Archived: 511, Empty: 2},
+			"1,139 found: 511 archived, 2 empty"},
+		{"every reason", &ScanSummaryView{Scanned: 20, Analyzed: 6, Archived: 2, Empty: 3, Excluded: 5, Skipped: 4, Deselected: 1},
+			"20 found: 2 archived, 3 empty, 5 excluded in the scan settings, 4 not analyzed, 1 left out by you"},
 	}
-	for _, label := range []string{"Scanned", "Analyzed", "Archived", "Empty", "Excluded", "Skipped"} {
-		if !strings.Contains(out, label) {
-			t.Errorf("rendered page missing %q tile", label)
+	for _, tc := range tests {
+		pd := PageData{ScanSummary: tc.summary}
+		if got := pd.FoundLine(); got != tc.want {
+			t.Errorf("%s: FoundLine() = %q, want %q", tc.name, got, tc.want)
+		}
+		if out := renderTemplate(t, pd); !strings.Contains(out, tc.want) {
+			t.Errorf("%s: the page does not show it", tc.name)
 		}
 	}
 }
 
-func TestScanSummaryDeselectedTile(t *testing.T) {
-	summary := &ScanSummaryView{Scanned: 20, Analyzed: 6, Archived: 2, Empty: 3, Excluded: 5, Skipped: 4}
-
-	// Without deselections the row must look exactly as it did before: no extra tile,
-	// no extra wording.
-	out := renderTemplate(t, PageData{ScanSummary: summary})
-	if strings.Contains(out, ">Deselected<") {
-		t.Error("Deselected tile should be omitted when nothing is deselected")
+// The box behind the count names the repositories, the most recently used archived one
+// first, and is not offered when there is nothing to list.
+func TestNotCountedRepositoriesAreListed(t *testing.T) {
+	view := buildNotCountedView([]utils.NotCountedRepo{
+		{Org: orgAcme, Repository: "old", Reason: utils.NotCountedArchived, LastPush: "2016-07-27"},
+		{Org: orgAcme, Repository: "blank", Reason: utils.NotCountedEmpty},
+		{Org: orgAcme, Repository: "recent", Reason: utils.NotCountedArchived, LastPush: "2026-11-02"},
+	})
+	if view.Total() != 3 || view.Archived[0].Repository != "recent" {
+		t.Errorf("view = %+v, want 3 repositories with the most recent archived one first", view)
 	}
-
-	// With deselections the tile appears, and the text explains that it is not a
-	// separate slice of Scanned — otherwise the row appears not to reconcile.
-	summary.Deselected = 2
-	out = renderTemplate(t, PageData{ScanSummary: summary})
-	if !strings.Contains(out, ">Deselected<") {
-		t.Error("Deselected tile should render when repositories are deselected")
+	out := renderTemplate(t, PageData{NotCounted: view})
+	for _, want := range []string{"See the 3 not counted", "Not counted: 3 repositories", "acme / recent", "last push 2016-07-27", "acme / blank"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("rendered page missing %q", want)
+		}
 	}
-	if !strings.Contains(out, "part of <strong>Analyzed</strong>") {
-		t.Error("the summary text should explain that Deselected repositories were analyzed")
-	}
-	// The pre-existing reconciliation must still hold on the displayed numbers.
-	if sum := summary.Analyzed + summary.Archived + summary.Empty + summary.Excluded + summary.Skipped; sum != summary.Scanned {
-		t.Errorf("row no longer reconciles: parts sum to %d, Scanned is %d", sum, summary.Scanned)
-	}
-}
-
-func TestScanSummaryTemplateOmittedWhenNil(t *testing.T) {
-	out := renderTemplate(t, PageData{})
-	if strings.Contains(out, "Scan Summary") {
-		t.Error("Scan Summary section should be omitted when no summary is present")
+	if strings.Contains(renderTemplate(t, PageData{}), "<dialog") {
+		t.Error("the box should be omitted when every repository is counted")
 	}
 }

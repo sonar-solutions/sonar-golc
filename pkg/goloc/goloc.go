@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/SonarSource-Demos/sonar-golc/pkg/analyzer"
@@ -248,10 +249,28 @@ func (gc *GCloc) Run() error {
 	}
 
 	summary := gc.scanner.Summary(scanResult)
+	makePathsRelative(summary.Files, gc.Repopath)
 
 	sortedSummary := gc.sortSummary(summary)
 
 	return gc.generateReports(sortedSummary)
+}
+
+// makePathsRelative rewrites each file's path relative to the scanned directory, with
+// forward slashes on every system. The results page builds its folder tree from these
+// paths, so they have to be complete, and a report should not carry the path of a
+// temporary clone.
+func makePathsRelative(files []scanner.FileResult, root string) {
+	for i := range files {
+		rel, err := filepath.Rel(root, files[i].Path)
+		switch {
+		case err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)):
+			rel = files[i].Path
+		case rel == ".": // a single file was scanned
+			rel = filepath.Base(files[i].Path)
+		}
+		files[i].Path = filepath.ToSlash(rel)
+	}
 }
 
 func (gc *GCloc) ChangeLanguages(languages language.Languages) {

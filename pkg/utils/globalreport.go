@@ -422,6 +422,7 @@ func accumulateLanguageTotalsFromFile(path string, totals, counted map[string]in
 		if lang == "" {
 			continue
 		}
+		result.CodeLines -= excluded.Folders().CodeLines(lang)
 		totals[lang] += result.CodeLines
 		if !excluded.Excludes(lang) {
 			fileLOC += result.CodeLines
@@ -970,6 +971,73 @@ func renderRepoLanguageExclusionsSection(pdf *gofpdf.Fpdf, tr func(string) strin
 	}
 }
 
+// renderFoldersLeftOutSection lists the folders individual repositories leave out, with
+// the code lines each repository loses by it, for the reason renderRepoLanguageExclusionsSection
+// lists languages: the report has to state everything it does not count. Renders nothing
+// when no counted repository leaves a folder out.
+func renderFoldersLeftOutSection(pdf *gofpdf.Fpdf, tr func(string) string, excluded LanguageExclusion, repoTotals []RepoTotal, marginL, contentW float64) {
+	cuts := excluded.FolderCuts()
+	type row struct{ repo, folder, lines string }
+	var rows []row
+	folders := 0
+	sorted := append([]RepoTotal(nil), repoTotals...)
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i].Repo < sorted[j].Repo })
+	for _, rt := range sorted {
+		cut := cuts[rt.Key]
+		for i, folder := range cut.Folders {
+			folders++
+			r := row{folder: folder}
+			// The lines are the repository's, so they and its name appear once.
+			if i == 0 {
+				r.repo = rt.Repo
+				r.lines = FormatCodeLines(float64(cut.CountedCodeLines(excluded.ForRepo(rt.Key))))
+			}
+			rows = append(rows, r)
+		}
+	}
+	if folders == 0 {
+		return
+	}
+
+	pdf.Ln(8)
+	pdf.SetFillColor(72, 84, 104)
+	pdf.Rect(marginL, pdf.GetY(), contentW, 8, "F")
+	pdf.SetFont("Helvetica", "B", 10)
+	pdf.SetTextColor(255, 255, 255)
+	pdf.SetX(marginL + 2)
+	pdf.CellFormat(contentW-2, 8, fmt.Sprintf("Folders Left Out (%d)", folders), "", 1, "L", false, 0, "")
+	pdf.Ln(2)
+
+	const (
+		colRepo  = 60.0
+		colLines = 32.0
+	)
+	colFolder := contentW - colRepo - colLines
+	drawHeaders := func() {
+		pdf.SetFillColor(223, 227, 234)
+		pdf.SetFont("Helvetica", "B", 8)
+		pdf.SetTextColor(45, 52, 64)
+		pdf.SetX(marginL)
+		pdf.CellFormat(colRepo, 6, "REPOSITORY", "0", 0, "L", true, 0, "")
+		pdf.CellFormat(colFolder, 6, "FOLDER", "0", 0, "L", true, 0, "")
+		pdf.CellFormat(colLines, 6, "LOC LEFT OUT", "0", 1, "R", true, 0, "")
+		pdf.SetFont("Helvetica", "", 8)
+		pdf.SetTextColor(40, 40, 50)
+	}
+	drawHeaders()
+	for _, r := range rows {
+		if pdf.GetY() > 270 {
+			pdf.AddPage()
+			drawHeaders()
+		}
+		pdf.SetX(marginL)
+		pdf.CellFormat(colRepo, 6, fitToWidth(pdf, tr(r.repo), colRepo-2), "0", 0, "L", false, 0, "")
+		pdf.CellFormat(colFolder, 6, fitToWidth(pdf, tr(r.folder), colFolder-2), "0", 0, "L", false, 0, "")
+		pdf.CellFormat(colLines, 6, r.lines, "0", 1, "R", false, 0, "")
+	}
+	pdf.SetTextColor(0, 0, 0)
+}
+
 // renderDeselectedReposSection appends a "Deselected Repositories" section listing
 // the repositories the user removed from the totals on the results page, together
 // with the unfiltered total for comparison. It renders nothing when the selection is
@@ -1250,6 +1318,7 @@ func renderGlobalPDF(content globalPDFContent) error {
 	// ── Deselected repositories section ──────────────────────────────
 	renderDeselectedReposSection(pdf, tr, deselected, rawTotalLOC, marginL, contentW)
 	renderRepoLanguageExclusionsSection(pdf, tr, content.Excluded, content.RepoTotals, marginL, contentW)
+	renderFoldersLeftOutSection(pdf, tr, content.Excluded, content.RepoTotals, marginL, contentW)
 
 	if err := os.MkdirAll(filepath.Dir(outputPath), 0755); err != nil {
 		loggers.Errorf("Error creating PDF output directory: %v", err)

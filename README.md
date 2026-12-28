@@ -28,8 +28,7 @@ It connects to your DevOps platform, counts one branch per repository, and prese
   - [Advanced options](#advanced-options)
   - [Which branch is counted](#which-branch-is-counted)
 - [Reports](#reports)
-  - [Languages per repository](#languages-per-repository)
-  - [Excluding repositories from the totals](#excluding-repositories-from-the-totals)
+  - [Refining the results](#refining-the-results)
 - [Supported Languages](#supported-languages)
 - [Execution Log](#execution-log)
 - [Troubleshooting](#troubleshooting)
@@ -247,7 +246,7 @@ And three fields for anything else:
 
 > Exclusions apply while counting, so excluded files never reach the totals. To drop a
 > repository *after* a scan instead, use the checkboxes on the results dashboard (see
-> [Excluding repositories from the totals](#excluding-repositories-from-the-totals)).
+> [Refining the results](#refining-the-results)).
 
 ---
 
@@ -278,8 +277,14 @@ Which one depends on the **Analyze default branch only** switch in the UI:
 
 After each run, GoLC writes all reports to a `Results/` folder next to the binary. Click
 **View Results** in the browser to open the interactive dashboard, or open the folder
-directly. In the dashboard, click any repository to browse its file tree, with the code
-line count of every file.
+directly. The dashboard has two downloads at the top right:
+
+- **Download PDF**: the report, matching what the dashboard shows. If you left something
+  out, the PDF leaves it out too and says so. Otherwise it covers the full scan.
+- **Download full results (.zip)**: everything in the `Results/` folder, including the CSV
+  files and the PDF of the full scan.
+
+Archived and empty repositories are not counted. **See the N not counted** lists them by name.
 
 | Report | Location | Contents |
 |--------|----------|----------|
@@ -288,28 +293,27 @@ line count of every file.
 | Per-repository files | `Results/byfile-report/Result_<org>_<repo>_<branch>_byfile.json`, with `.csv` under `csv-report/` and `.pdf` under `pdf-report/` | One row per source file with its line counts |
 | Per-repository languages | `Results/bylanguage-report/Result_<org>_<repo>_<branch>.json` | One row per detected language with its line counts |
 
-### Languages per repository
+### Refining the results
 
-The **Lines of Code by Repository** table shows each repository's five largest languages,
-each with a switch to leave it out of that repository's code lines. The repository's detail
-page has a switch for every language. `repository_summary.csv`/`.json` and `GlobalReport.pdf`
-also list each repository's five largest languages. Languages left out of the totals (JSON and YAML by default)
-are left out of the CSV and JSON rankings too, and struck through in the PDF.
+Everything below is optional and applies immediately, with no re-scan. The totals, the
+languages, each repository's share, the PDF and the CSV all follow.
 
-### Excluding repositories from the totals
+- **Languages**: switch one off in the **Languages** panel to leave it out of every
+  repository. JSON and YAML start switched off, as in SonarQube. To leave a language out of
+  one repository only, untick it in the **Repositories** table or on the repository's page.
+- **Repositories**: untick one in the **Repositories** table, for example a mirror or a
+  vendored dependency dump. At least one has to stay counted.
+- **Folders**: click a repository to see its folders with the code lines of each, then
+  switch off the ones to leave out. **Put back** counts a folder again.
 
-To leave a repository out of a sizing exercise (an archived repository, a mirror, a vendored
-dependency dump), uncheck it in the **Lines of Code by Repository** table. The totals,
-language breakdown and chart update immediately, with no re-scan. **Reset to full scan**
-selects every repository again and returns every language switch to SonarQube's defaults.
-The selection survives a dashboard restart, and at least one repository must stay selected.
+**Reset to full scan** counts everything again. The full scan's own reports are never
+overwritten: reports of a changed selection go to `Results/customized/`. They state what was
+left out, so they can be handed to a customer without misleading them. Reports are built
+when you download them, so the first download after a change takes a moment.
 
-Once a selection exists, the **Reports** menu offers the **Full scan** reports, which are
-never overwritten, and the **Current selection** reports in `Results/customized/`. Downloads
-are named `..._full-scan.pdf` and `..._selection.pdf`. A filtered report states what was
-excluded and what the unfiltered total was, so it can be handed to a customer without
-misleading them. Reports are built when you click them, so the first click after a change
-takes a moment.
+`repository_summary.csv`/`.json` and `GlobalReport.pdf` list each repository's five largest
+languages. Languages left out of the totals are left out of the CSV and JSON rankings too,
+and struck through in the PDF.
 
 > A new analysis run clears the selection. To limit a scan *before* it runs, use
 > **Specific repositories** or **Specific project key** under [Advanced options](#advanced-options).

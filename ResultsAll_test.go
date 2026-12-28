@@ -229,32 +229,6 @@ func TestPlatformFunctions(t *testing.T) {
 			}
 		}
 	})
-
-	t.Run("getPlatformInfoAndURL function", func(t *testing.T) {
-		testCases := []struct {
-			platform     string
-			org          string
-			repo         string
-			expectedIcon string
-			expectedURL  string
-		}{
-			{"github", testOrgNameRA, testRepoNameRA, "fab fa-github", "https://github.com/test-org/test-repo"},
-			{"gitlab", testOrgNameRA, testRepoNameRA, "fab fa-gitlab", "https://gitlab.com/test-org/test-repo"},
-			{"bitbucket", testOrgNameRA, testRepoNameRA, "fab fa-bitbucket", "https://bitbucket.org/test-org/test-repo"},
-			{"azure", testOrgNameRA, testRepoNameRA, "fab fa-microsoft", "https://dev.azure.com/test-org/_git/test-repo"},
-			{"unknown", testOrgNameRA, testRepoNameRA, "fab fa-github", "https://github.com/test-org/test-repo"},
-		}
-
-		for _, tc := range testCases {
-			icon, url := getPlatformInfoAndURL(tc.platform, tc.org, tc.repo)
-			if icon != tc.expectedIcon {
-				t.Errorf("getPlatformInfoAndURL(%s) icon = %s, want %s", tc.platform, icon, tc.expectedIcon)
-			}
-			if url != tc.expectedURL {
-				t.Errorf("getPlatformInfoAndURL(%s) url = %s, want %s", tc.platform, url, tc.expectedURL)
-			}
-		}
-	})
 }
 
 // TestDataFunctions tests data processing and loading functions

@@ -687,6 +687,7 @@ func listReposForProject(ctx context.Context, parms ParamsProjectAzure, projectK
 		if disabledRepos[strings.ToLower(repoID)] {
 			loggers.Debugf("→ repo %s/%s: skipped (disabled/archived)", projectKey, repoName)
 			archivedCount++
+			utils.RecordNotCounted(utils.NotCountedArchived, projectKey, repoName, time.Time{})
 			continue
 		}
 
@@ -698,6 +699,7 @@ func listReposForProject(ctx context.Context, parms ParamsProjectAzure, projectK
 		if isEmpty {
 			loggers.Debugf("→ repo %s/%s: skipped (empty)", projectKey, repoName)
 			emptyCount++
+			utils.RecordNotCounted(utils.NotCountedEmpty, projectKey, repoName, time.Time{})
 			continue
 		}
 

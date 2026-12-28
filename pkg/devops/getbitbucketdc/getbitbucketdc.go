@@ -234,6 +234,7 @@ func GetReposProject(projects []Project, parms ParamsReposProjectDC, bitbucketUR
 			if err := processRepo(project.Key, repo, parms, bitbucketURLBase, spin1, &importantBranches); err != nil {
 				if err == ErrEmptyRepo {
 					emptyRepo++
+					utils.RecordNotCounted(utils.NotCountedEmpty, project.Key, repo.Slug, time.Time{})
 				} else {
 					loggers.Errorf("❌ Error processing repo %s: %v\n", repo.Name, err)
 				}
@@ -373,6 +374,7 @@ func GetRepos(project string, repos []Repo, parms ParamsReposDC, bitbucketURLBas
 		if isEmpty {
 			fmt.Println("❌ Repo is empty:", repo.Name)
 			emptyRepo++
+			utils.RecordNotCounted(utils.NotCountedEmpty, project, repo.Slug, time.Time{})
 			continue
 		}
 
@@ -933,6 +935,7 @@ func fetchAllRepos(baseURL string, accessToken string, exclusionList *utils.Excl
 			if repo.Archived {
 				loggers.Debugf("→ repo %s: skipped (archived)", KEYTEST)
 				archivedCount++
+				utils.RecordNotCounted(utils.NotCountedArchived, repo.Project.Key, repo.Slug, time.Time{})
 				continue
 			}
 
