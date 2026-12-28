@@ -422,7 +422,7 @@ func applyRepoDiscovery(clean string, st *scanProgress, ev *ProgressEvent) {
 	ev.Type = "progress"
 	ev.Message = normalizeLogMessage(clean)
 	if repo != "" {
-		ev.Label = fmt.Sprintf("Identifying branches: %s (%d/%d)", repo, st.current, st.total)
+		ev.Label = fmt.Sprintf("Identifying branches (%d/%d): %s", st.current, st.total, repo)
 	} else {
 		ev.Label = fmt.Sprintf(labelIdentifyingFmt, st.current, st.total)
 	}

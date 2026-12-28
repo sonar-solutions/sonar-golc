@@ -79,6 +79,10 @@
       .start { position:sticky; bottom:0; padding:16px 0; background:#f8f9fa; margin-top:4px; }
 
       .top { display:flex; gap:32px; align-items:stretch; }
+      /* Fixed, so that the time does not move with the length of the names below the title. */
+      #screen-run .top > div:first-child { flex:0 1 420px; min-width:0; }
+      #screen-run .tile { flex:none; min-width:120px; }
+      #runLabel.finding { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
       .big em { font-size:28px; font-weight:500; letter-spacing:0; }
       .phases { margin:0 0 0 auto; min-width:300px; background:#fff; border:1px solid var(--line); border-radius:8px; padding:8px 16px; font-size:13px; list-style:none; }
       .phases li { display:flex; gap:10px; align-items:center; margin:6px 0; color:var(--muted); }
@@ -111,9 +115,15 @@
       #log .progress { color:var(--text); }
       #log .error { color:#b3261e; }
 
+      @media (min-width:901px) and (max-width:1200px) {
+        #screen-run .top { flex-wrap:wrap; row-gap:16px; }
+        #screen-run .top > div:first-child { flex-basis:330px; }
+        .phases { width:100%; display:flex; flex-wrap:wrap; gap:0 28px; }
+      }
       @media (max-width:900px) {
         .grid { grid-template-columns:minmax(0,1fr); }
         .top { flex-direction:column; gap:12px; }
+        #screen-run .top > div:first-child { flex:none; }
         .phases { margin:0; }
         #platforms { order:-2; border-top:0; border-bottom:1px solid var(--line); }
         .ready { flex-direction:column; align-items:flex-start; }
@@ -807,6 +817,7 @@
         else title.replaceChildren(String(counted), el('em', null, ' of ' + status.total));
         const skipped = status.skipped ? ', ' + status.skipped + ' could not be analyzed' : '';
         const counting = (status.total === 1 ? unit.one : unit.many) + ' counted' + skipped;
+        byId('runLabel').classList.toggle('finding', finding);
         byId('runLabel').textContent = finding ? status.label : counting;
         byId('runTime').textContent = duration(status.elapsedMs, true);
 
