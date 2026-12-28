@@ -6,7 +6,7 @@
     <style>
       .top { display:flex; gap:32px; align-items:stretch; }
       .top .hero { flex:none; }
-      .steps { flex:1; max-width:420px; margin-left:auto; background:#fff; border:1px solid var(--line); border-radius:8px; padding:12px 16px; font-size:13px; }
+      .steps { flex:1; max-width:480px; margin-left:auto; background:#fff; border:1px solid var(--line); border-radius:8px; padding:12px 16px; font-size:13px; }
       .steps ul { margin:4px 0 0; padding-left:18px; }
       .steps li { margin:3px 0; }
       .sortable { cursor:pointer; user-select:none; }
@@ -18,7 +18,7 @@
       .chip.excluded { color:var(--muted); text-decoration:line-through; }
       .langs { white-space:nowrap; }
       .share { white-space:nowrap; font-variant-numeric:tabular-nums; }
-      .share .track { display:inline-block; width:110px; vertical-align:middle; margin-right:8px; }
+      .share .track { display:inline-block; width:clamp(110px, 110px + (100vw - 1440px)*.4, 520px); vertical-align:middle; margin-right:8px; }
       tr.left-out td:not(:first-child) { opacity:.55; }
       .pager { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:8px; padding-top:12px; }
       .pager ul { display:flex; flex-wrap:wrap; gap:4px; list-style:none; margin:0; padding:0; }
