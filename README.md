@@ -33,6 +33,7 @@ It connects to your DevOps platform, counts one branch per repository, and prese
 - [Supported Languages](#supported-languages)
 - [Execution Log](#execution-log)
 - [Troubleshooting](#troubleshooting)
+- [License](#license)
 
 ---
 
@@ -425,3 +426,11 @@ When starting the app on MacOS you may get `Apple could not verify golc-launcher
 xattr -cr /path/to/golc-launcher
 xattr -cr /path/to/ResultsAll
 ```
+
+---
+
+## License
+
+Copyright 2024 SonarSource.
+
+Licensed under the [GNU Lesser General Public License, Version 3.0](https://spdx.org/licenses/LGPL-3.0-only.html). See [LICENSE](LICENSE), and [NOTICE.txt](NOTICE.txt) for the notice covering code first released under the MIT License.

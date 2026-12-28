@@ -18,9 +18,14 @@ RUN go mod download
 COPY . .
 
 RUN LDFLAGS="-X github.com/SonarSource-Demos/sonar-golc/assets.Version=${VERSION}" \
- && CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -tags=launcher -ldflags "$LDFLAGS" -o /out/app/golc-launcher golc-launcher.go golc.go \
- && CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -tags=resultsall -ldflags "$LDFLAGS" -o /out/app/ResultsAll ResultsAll.go \
+ && CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
+    go build -trimpath -tags=launcher -ldflags "$LDFLAGS" \
+      -o /out/app/golc-launcher golc-launcher.go golc.go \
+ && CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
+    go build -trimpath -tags=resultsall -ldflags "$LDFLAGS" \
+      -o /out/app/ResultsAll ResultsAll.go \
  && cp -r imgs /out/app/imgs \
+ && cp LICENSE NOTICE.txt /out/app/ \
  && mkdir -p /out/data \
  && cp config_sample.json /out/data/config.json
 
