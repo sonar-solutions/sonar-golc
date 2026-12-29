@@ -113,6 +113,26 @@ func TestProgressUnderstandsTheScannersLog(t *testing.T) {
 	}
 }
 
+func TestProgressSaysWhenOnlyPullRequestsAreLeft(t *testing.T) {
+	st := &scanProgress{phase: PhaseAnalyzing, current: 3, total: 3}
+	parseProgress("[2026-12-29 10:00:00] INFO ⏳ "+waitingForPullRequests+", at most 5 more minutes ...", st)
+	if st.label != waitingForPullRequests || st.phase != PhaseAnalyzing || st.current != 3 {
+		t.Errorf("progress = %+v", st)
+	}
+	// The page looks for the same words.
+	if page := get(t, handleIndex).Body.String(); !strings.Contains(page, "'"+waitingForPullRequests+"'") {
+		t.Errorf("the page does not recognize %q", waitingForPullRequests)
+	}
+}
+
+func TestEveryPlatformCountsPullRequestsByDefault(t *testing.T) {
+	for name, defaults := range platformDefaults {
+		if on := defaults["CountPullRequests"] == true; on != (name != "File") {
+			t.Errorf("%s: CountPullRequests = %v", name, defaults["CountPullRequests"])
+		}
+	}
+}
+
 func TestFailureReason(t *testing.T) {
 	tests := []struct{ line, want string }{
 		{"[2026-12-07 10:00:00] ERROR ❌ The token was rejected", "The token was rejected"},

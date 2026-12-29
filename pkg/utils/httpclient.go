@@ -9,6 +9,7 @@ import (
 // http.Client is safe for concurrent use by multiple goroutines.
 var HTTPClient = &http.Client{
 	Transport: &http.Transport{
+		Proxy:               http.ProxyFromEnvironment,
 		MaxIdleConns:        100,
 		MaxIdleConnsPerHost: 100,
 		IdleConnTimeout:     90 * time.Second,

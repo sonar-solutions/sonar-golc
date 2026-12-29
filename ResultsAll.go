@@ -264,6 +264,20 @@ type PageData struct {
 	NotCounted NotCountedView
 	// LeftOut says what the user changed, for the banner above the table.
 	LeftOut LeftOutView
+
+	// PullRequests are those of the repositories counted. Nil when the scan did not count them.
+	PullRequests *utils.PullRequestSummary
+}
+
+// WithoutPullRequests are the counted repositories whose pull requests could not be read.
+func (p PageData) WithoutPullRequests() []RepositoryData {
+	var repos []RepositoryData
+	for _, repo := range p.Repositories {
+		if repo.PullRequests != nil && repo.PullRequests.Unavailable != "" {
+			repos = append(repos, repo)
+		}
+	}
+	return repos
 }
 
 // TotalCodeLines is every line counted right now.
@@ -1027,9 +1041,20 @@ func loadApplicationData() (PageData, error) {
 
 		NotCounted: buildNotCountedView(utils.LoadNotCountedRepos(resultsBaseDir)),
 		LeftOut:    buildLeftOutView(tableRows, languages, excluded, fullScan),
+
+		PullRequests: summarizePullRequests(repositoryData),
 	}
 
 	return pageData, nil
+}
+
+// summarizePullRequests adds up the pull requests of the repositories counted.
+func summarizePullRequests(repositories []RepositoryData) *utils.PullRequestSummary {
+	keys := make([]string, 0, len(repositories))
+	for _, repo := range repositories {
+		keys = append(keys, repo.Key)
+	}
+	return utils.LoadPullRequestReport(resultsBaseDir).Summarize(keys)
 }
 
 // buildTableRows returns every repository in its original ranked order, flagging the
@@ -1049,6 +1074,7 @@ func buildTableRows(repositories []RepositoryData, deselected utils.DeselectionS
 			repo.Number = 0
 			repo.CodeLines = 0
 			repo.CodeLinesF = utils.FormatCodeLines(0)
+			repo.PullRequests = nil
 			chips := make([]utils.LanguageShare, len(repo.LanguageChips))
 			for i, chip := range repo.LanguageChips {
 				chip.Excluded = true

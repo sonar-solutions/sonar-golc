@@ -101,12 +101,15 @@ Credentials are entered in the browser and saved automatically. No config file i
 
 | Platform | Required scopes |
 |----------|----------------|
-| GitHub / GitHub Enterprise | Classic PAT with `repo`, or fine-grained PAT with Contents: Read · Metadata: Read |
+| GitHub / GitHub Enterprise | Classic PAT with `repo`, or fine-grained PAT with Contents: Read · Metadata: Read · Pull requests: Read |
 | GitLab | `read_api`, `read_repository` |
-| Bitbucket Cloud | API token with scopes: `read:repository:bitbucket`, `read:project:bitbucket` |
+| Bitbucket Cloud | API token with scopes: `read:repository:bitbucket`, `read:project:bitbucket`, `read:pullrequest:bitbucket` |
 | Bitbucket Data Center | Project: Read · Repository: Read |
 | Azure DevOps | Code: Read · Project and Team: Read |
 | Azure DevOps Server | Code: Read · Project and Team: Read |
+
+The two pull request permissions are only used to [count pull requests](#pull-requests). Without
+them the lines of code are counted all the same.
 
 #### GitHub
 
@@ -131,10 +134,10 @@ A token with only `read_api` cannot clone over HTTPS.
 
 Create an
 [API token with scopes](https://support.atlassian.com/bitbucket-cloud/docs/using-api-tokens/),
-choose **Bitbucket** as the app, and select the two scopes above. Enter your Atlassian
+choose **Bitbucket** as the app, and select the three scopes above. Enter your Atlassian
 account email in the **Email address** field.
 
-A workspace access token with **Projects: Read** and **Repositories: Read** also works:
+A workspace access token with **Projects: Read**, **Repositories: Read** and **Pull requests: Read** also works:
 leave **Email address** empty. A project access token with the same permissions only
 reaches its own project, so also set **Specific project key**. Repository access tokens
 are not supported, because they cannot read the project, which every scan looks up first.
@@ -226,6 +229,11 @@ And three fields for anything else:
 > repository *after* a scan instead, use the checkboxes on the results dashboard (see
 > [Refining the results](#refining-the-results)).
 
+#### Pull requests
+
+**Count the pull requests of each repository** is on by default for every platform. See
+[Pull requests](#pull-requests) for what is counted. Switch it off if you only need lines of code.
+
 #### Speed and disk space
 
 | Setting | Default | What it does |
@@ -272,8 +280,8 @@ out, their totals leave it out too. Otherwise they cover the full scan.
 
 | Download | Contents |
 |----------|----------|
-| **Download PDF** | The report: lines of code per language, the largest repository, repository and branch counts, and a **Top 30 Repositories** table (branch, lines of code, share of the total, and top languages) |
-| **Download CSV** | Every repository, one per row: organization, project, repository, branch, lines of code, blank lines, comments, total lines, and its five largest languages |
+| **Download PDF** | The report: lines of code per language, the largest repository, repository and branch counts, the pull requests opened per month, and a **Top 30 Repositories** table (branch, lines of code, share of the total, and top languages) |
+| **Download CSV** | Every repository, one per row: organization, project, repository, branch, lines of code, blank lines, comments, total lines, its five largest languages, and its pull requests |
 
 In the CSV, **Project** is the project on Azure DevOps and Bitbucket, and the subgroup on
 GitLab. It is empty on GitHub, which has no such level.
@@ -289,10 +297,32 @@ the dashboard changes those two. The JSON files beside them are what the dashboa
 `GlobalReport.json` for the totals, `byfile-report/` for each repository's files and
 `bylanguage-report/` for its languages.
 
+### Pull requests
+
+GoLC also counts the pull requests (merge requests on GitLab) opened in each repository in the
+last 12 full calendar months. The current month is left out because it is not over. The
+dashboard shows the monthly average, a chart of the 12 months and the average of each repository.
+
+- **Counted:** every pull request opened in the period, whatever became of it: open, merged,
+  closed or still a draft.
+- **Not counted:** the ones opened by bots. **See the N not counted** lists the bots. Only
+  accounts the platform marks as bots or applications are recognized, so a bot that signs in
+  as an ordinary user is counted.
+- **Not available:** the pull requests of a repository could not be read, and the dashboard says
+  why. It is never shown as zero, and the total is marked as incomplete.
+
+Counting runs beside the clones, or after them on Bitbucket Data Center, and sends few requests: many repositories are asked about at once
+where the platform allows it. If the platform refuses more requests, GoLC stops counting pull
+requests instead of waiting, and the lines of code are not affected. Once all the lines are counted,
+it waits at most 5 more minutes for the pull requests.
+
+On Bitbucket Cloud, repositories without changes in the period are not asked about, so a pull
+request opened there from an older branch or a fork is missed until it is merged.
+
 ### Refining the results
 
 Everything below is optional and applies immediately, with no re-scan. The totals, the
-languages, each repository's share, the PDF and the CSV all follow.
+languages, the pull requests, each repository's share, the PDF and the CSV all follow.
 
 - **Languages**: switch one off in the **Languages** panel to leave it out of every
   repository. JSON and YAML start switched off, as in SonarQube. To leave a language out of

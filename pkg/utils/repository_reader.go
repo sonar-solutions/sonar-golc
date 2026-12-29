@@ -224,11 +224,16 @@ func ReadRepositoryDataWith(baseResultsDir string, excluded LanguageExclusion) (
 		return nil, fmt.Errorf("error decoding JSON analysis result file for platform %s: %w", spec.Name, err)
 	}
 
+	pullRequests := LoadPullRequestReport(baseResultsDir)
 	var repositories []RepositoryData
 	for _, branch := range spec.PreferredBranches(analysis.ProjectBranches) {
 		repo, ok := readRepository(baseResultsDir, spec, branch, excluded)
 		if !ok {
 			continue
+		}
+		if pullRequests != nil {
+			count := pullRequests.Count(repo.Key)
+			repo.PullRequests = &count
 		}
 		repositories = append(repositories, repo)
 	}

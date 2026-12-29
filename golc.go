@@ -8,9 +8,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -28,6 +30,7 @@ import (
 	getbibucketdc "github.com/SonarSource-Demos/sonar-golc/pkg/devops/getbitbucketdc"
 	"github.com/SonarSource-Demos/sonar-golc/pkg/devops/getgithub"
 	"github.com/SonarSource-Demos/sonar-golc/pkg/devops/getgitlab"
+	"github.com/SonarSource-Demos/sonar-golc/pkg/pullrequests"
 	"github.com/SonarSource-Demos/sonar-golc/pkg/utils"
 )
 
@@ -323,6 +326,10 @@ const (
 	stepSkipped   = "Skipped"
 )
 
+// waitingForPullRequests starts the line written when only the pull requests are left to
+// count. The launcher looks for it.
+const waitingForPullRequests = "Counting pull requests"
+
 // logRepoStep announces the step a repository or folder has reached. name must be the one
 // its "has been analyzed" line uses, which is what takes it off the in-progress list.
 func logRepoStep(step, name string) {
@@ -498,6 +505,7 @@ var platformConfigDefaults = map[string]interface{}{
 	"ResultAll":         true,
 	"ResultByFile":      true,
 	"ScanSubDirs":       true,
+	"CountPullRequests": true,
 	"ExcludeTests":      false,
 	"ExcludeVendor":     false,
 	"Stats":             false,
@@ -1493,6 +1501,46 @@ func setupResultsDirectory(platform string) string {
 	return DestinationResult
 }
 
+// pullRequestWait is how much longer than the line count the pull request count may take.
+const pullRequestWait = 5 * time.Minute
+
+// startPullRequestCount counts the repositories' pull requests beside the clones. It starts
+// once the repositories and their branches are listed, so that it never takes API requests
+// away from the scan. It returns nil when the user turned it off.
+func startPullRequestCount[R interface{ Key() string }](platformConfig map[string]interface{}, repos []R,
+	countFor func(map[string]interface{}, []R) pullrequests.CountFunc) *pullrequests.Run {
+	if on, _ := platformConfig["CountPullRequests"].(bool); !on {
+		return nil
+	}
+	keys := make([]string, 0, len(repos))
+	for _, repo := range repos {
+		keys = append(keys, repo.Key())
+	}
+	tally := pullrequests.NewTally(utils.LastFullMonths(time.Now()), keys)
+	return pullrequests.Start(tally, countFor(platformConfig, repos))
+}
+
+// savePullRequestCount waits for the count and saves it for the reports. Whatever goes
+// wrong with it is reported beside the lines of code, never instead of them.
+func savePullRequestCount(run *pullrequests.Run, resultsDir string) {
+	if run == nil {
+		return
+	}
+	if !run.Finished() {
+		logger.Infof("⏳ %s, at most %d more minutes ...", waitingForPullRequests, int(pullRequestWait.Minutes()))
+	}
+	report, err := run.Wait(pullRequestWait)
+	keys := slices.Collect(maps.Keys(report.Repositories))
+	summary := report.Summarize(keys)
+	if err != nil {
+		logger.Warnf("⚠️  The pull request count is incomplete: %v", err)
+	}
+	logger.Infof("✅ Pull requests in the last %d months: %d in %d of %d repositories", utils.PullRequestMonths, summary.Total, summary.Counted, len(keys))
+	if err := utils.SavePullRequestReport(resultsDir, report); err != nil {
+		logger.Errorf("❌ Error saving the pull request count: %v", err)
+	}
+}
+
 // runGolcInProcess runs the GoLC analysis for the given platform key (e.g. "Github").
 // It is invoked by the golc-launcher binary when started with --internal-run <platform>.
 func runGolcInProcess(platform string) {
@@ -1561,6 +1609,7 @@ func runGolcInProcess(platform string) {
 	var startTime time.Time
 	var ListDirectory []string
 	var ListExclusion []string
+	var pullRequestCount *pullrequests.Run // nil when pull requests are not counted
 
 	// Setup results directory
 	DestinationResult := setupResultsDirectory(platform)
@@ -1588,6 +1637,7 @@ func runGolcInProcess(platform string) {
 
 		} else {
 
+			pullRequestCount = startPullRequestCount(platformConfig, gitproject, getazure.CountPullRequests)
 			NumberRepos = AnalyseReposListAzure(DestinationResult, platformConfig, gitproject)
 
 		}
@@ -1611,6 +1661,7 @@ func runGolcInProcess(platform string) {
 			logger.Error(nothingToAnalyzeMessage(DestinationResult))
 			exitGolc(1)
 		} else {
+			pullRequestCount = startPullRequestCount(platformConfig, repositories, getgithub.CountPullRequests)
 			NumberRepos = AnalyseReposListGithub(DestinationResult, platformConfig, repositories)
 		}
 
@@ -1633,6 +1684,7 @@ func runGolcInProcess(platform string) {
 
 		} else {
 			//exitGolc(1)
+			pullRequestCount = startPullRequestCount(platformConfig, gitproject, getgitlab.CountPullRequests)
 			NumberRepos = AnalyseReposListGitlab(DestinationResult, platformConfig, gitproject)
 
 		}
@@ -1657,6 +1709,8 @@ func runGolcInProcess(platform string) {
 
 			// Run scanning repositories
 			NumberRepos = AnalyseReposListBitSRV(DestinationResult, platformConfig, projects)
+			// After the clones: where the administrator limits requests, both share one limit.
+			pullRequestCount = startPullRequestCount(platformConfig, projects, getbibucketdc.CountPullRequests)
 		}
 
 	case "bitbucket":
@@ -1677,6 +1731,7 @@ func runGolcInProcess(platform string) {
 
 		} else {
 			// Run scanning repositories
+			pullRequestCount = startPullRequestCount(platformConfig, projects1, getbibucket.CountPullRequests)
 			NumberRepos = AnalyseReposListBitC(DestinationResult, platformConfig, projects1)
 		}
 
@@ -1773,6 +1828,8 @@ func runGolcInProcess(platform string) {
 	}
 
 	/*---------------------------------- End Select type of DevOps Platform ----------------------------------------------------*/
+
+	savePullRequestCount(pullRequestCount, DestinationResult)
 
 	// Begin of report file analysis
 	//fmt.Print("\n🔎 Analyse Report ...\n")
