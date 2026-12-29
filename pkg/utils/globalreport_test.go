@@ -288,3 +288,25 @@ func TestWriteFullScanReports(t *testing.T) {
 		}
 	}
 }
+
+// The saved reports count what the scan's own total counts: JSON and YAML are left out.
+func TestFullScanReportsLeaveTheDefaultLanguagesOut(t *testing.T) {
+	base := t.TempDir()
+	writeRepoFixture(t, base, "github", ProjectBranch{Org: "acme", RepoSlug: "svc", MainBranch: testBranchMain}, 1000,
+		[]LanguageShare{{Language: "Go", CodeLines: 700}, {Language: "JSON", CodeLines: 200}, {Language: "YAML", CodeLines: 100}})
+	info, _ := json.Marshal(Globalinfo{Organization: "acme", TotalLinesOfCode: "700", NumberRepos: 1,
+		ExcludedLanguages: DefaultLanguageExclusion().Languages()})
+	if err := os.WriteFile(filepath.Join(base, "GlobalReport.json"), info, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteFullScanReports(base); err != nil {
+		t.Fatal(err)
+	}
+	content, err := os.ReadFile(filepath.Join(base, "RepositorySummary_full-scan.csv"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(content), "acme,,svc,main,2000,3,4,700,Go,700,,") {
+		t.Errorf("the CSV should count Go alone, 700 lines:\n%s", content)
+	}
+}
