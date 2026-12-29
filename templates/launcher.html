@@ -894,11 +894,12 @@
         else if (status.phase === 'analyzing' && !allCounted) now = 1;
         // The pull requests are counted beside the repositories, and may take a little longer.
         const waiting = now === 2 && status.label === 'Counting pull requests';
+        const progress = waiting ? 'after the pull requests, 5 min at most' : 'in progress';
         const steps = [['Find ' + unit.many, now > 0 ? status.total + ' found' : ''], ['Scan ' + unit.many, ''], ['Write the report', '']];
         byId('phases').replaceChildren(...steps.map(([name, detail], i) =>
           el('li', {className:stepClass(i, now)},
             el('i', {'aria-hidden':'true'}, i < now ? '✓' : String(i + 1)),
-            el('span', null, el('b', null, name), ' ' + (i === now ? (waiting ? 'after the pull requests, 5 min at most' : 'in progress') : detail)))));
+            el('span', null, el('b', null, name), ' ' + (i === now ? progress : detail)))));
       }
 
       // Rows are kept from one update to the next, so that their animation does not restart.

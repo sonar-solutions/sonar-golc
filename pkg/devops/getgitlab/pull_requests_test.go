@@ -25,7 +25,7 @@ const (
 
 type mergeRequestVariables struct {
 	Path, Cursor string
-	From, To      time.Time
+	From, To     time.Time
 }
 
 func countMergeRequests(t *testing.T, respond func(w http.ResponseWriter, query string, variables mergeRequestVariables)) (utils.PullRequestReport, error) {
@@ -207,6 +207,27 @@ func TestCountPullRequestsOfAProjectSharedWithTheGroup(t *testing.T) {
 	})
 	if err != nil || report.Repositories["acme__web__main"].Total() != 1 || report.Repositories["acme-tools__lib__main"].Total() != 2 {
 		t.Errorf("report = %+v, error = %v", report.Repositories, err)
+	}
+}
+
+// A project of one scanned group can be found through another group it is shared with. Its
+// own group lists it too.
+func TestCountPullRequestsCountsAProjectFoundThroughAnotherGroupOnce(t *testing.T) {
+	repos := []ProjectBranch{
+		{Org: "acme", Namespace: "acme/web", RepoSlug: "web", MainBranch: "main"},
+		{Org: "tools", Namespace: "acme/lib", RepoSlug: "lib", MainBranch: "main"},
+	}
+	for range 20 { // the owners are asked in any order
+		report, err := countMergeRequestsOf(t, repos, func(w http.ResponseWriter, _ string, v mergeRequestVariables) {
+			nodes := []string{mergeRequestNode("2026-11-02", person, "acme/lib")}
+			if v.Path == "acme" {
+				nodes = append(nodes, mergeRequestNode("2026-11-02", person, "acme/web"))
+			}
+			io.WriteString(w, mergeRequestPage("", nodes...))
+		})
+		if err != nil || report.Repositories[webKey].Total() != 1 || report.Repositories["acme__lib__main"].Total() != 1 {
+			t.Fatalf("report = %+v, error = %v", report.Repositories, err)
+		}
 	}
 }
 

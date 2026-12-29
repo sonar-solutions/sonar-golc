@@ -110,6 +110,19 @@ func TestRunGivesUpAfterTheLimit(t *testing.T) {
 	}
 }
 
+func TestRunThatFinishedIsNeverOutOfTime(t *testing.T) {
+	for range 50 {
+		run := Start(NewTally(window, []string{"a"}), func(_ context.Context, tally *Tally) error {
+			tally.Done("a")
+			return nil
+		})
+		<-run.finished
+		if _, err := run.Wait(0); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestForEach(t *testing.T) {
 	var mu sync.Mutex
 	sum := 0

@@ -58,7 +58,10 @@ func (r *Run) Wait(limit time.Duration) (utils.PullRequestReport, error) {
 	select {
 	case <-r.finished:
 	case <-timer.C:
-		return r.tally.report(OutOfTime), errors.New(OutOfTime)
+		// Both may be ready, and select then picks either.
+		if !r.Finished() {
+			return r.tally.report(OutOfTime), errors.New(OutOfTime)
+		}
 	}
 	if r.err != nil {
 		return r.tally.report(r.err.Error()), r.err

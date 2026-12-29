@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -93,19 +95,21 @@ func CountPullRequests(platformConfig map[string]interface{}, repos []ProjectBra
 		client: &pullrequests.Client{Authorize: func(req *http.Request) {
 			req.Header.Set("Authorization", "Bearer "+token)
 		}},
-		keys: make(map[string]string, len(repos)),
+		keys: map[owner]map[string]string{},
 	}
-	owners := map[owner][]string{}
 	for _, repo := range repos {
-		counter.keys[strings.ToLower(repo.Namespace)] = repo.Key()
 		from := owner{ofGroup, repo.Org}
 		if len(repos) == 1 || !strings.HasPrefix(strings.ToLower(repo.Namespace), strings.ToLower(repo.Org)+"/") {
 			from = owner{ofProject, repo.Namespace}
 		}
-		owners[from] = append(owners[from], repo.Key())
+		if counter.keys[from] == nil {
+			counter.keys[from] = map[string]string{}
+		}
+		counter.keys[from][strings.ToLower(repo.Namespace)] = repo.Key()
 	}
 	return func(ctx context.Context, tally *pullrequests.Tally) error {
-		for from, keys := range owners {
+		for from, projects := range counter.keys {
+			keys := slices.Collect(maps.Values(projects))
 			if err := tally.Settle(counter.countOwner(ctx, tally, from), keys...); err != nil {
 				return err
 			}
@@ -117,8 +121,10 @@ func CountPullRequests(platformConfig map[string]interface{}, repos []ProjectBra
 type mergeRequestCounter struct {
 	client  *pullrequests.Client
 	address string
-	keys    map[string]string // by the project's path, in lower case
-	noBots  atomic.Bool       // the server does not say which users are bots
+	// keys are those of the projects each owner is asked for, by path in lower case. A group
+	// also lists projects that are asked for elsewhere, which must not be counted twice.
+	keys   map[owner]map[string]string
+	noBots atomic.Bool // the server does not say which users are bots
 }
 
 // countOwner adds every merge request of a group or project. Pages can only be read one
@@ -130,7 +136,7 @@ func (c *mergeRequestCounter) countOwner(ctx context.Context, tally *pullrequest
 		return err
 	}
 	if !first.PageInfo.HasNextPage || !coversLittle(first.Nodes, window) {
-		c.add(tally, first.Nodes, window)
+		c.add(tally, from, first.Nodes, window)
 		return c.countFollowing(ctx, tally, from, window, first)
 	}
 	return pullrequests.ForEach(ctx, months(window), func(ctx context.Context, month utils.PullRequestWindow) error {
@@ -138,7 +144,7 @@ func (c *mergeRequestCounter) countOwner(ctx context.Context, tally *pullrequest
 		if err != nil {
 			return err
 		}
-		c.add(tally, list.Nodes, month)
+		c.add(tally, from, list.Nodes, month)
 		return c.countFollowing(ctx, tally, from, month, list)
 	})
 }
@@ -151,7 +157,7 @@ func (c *mergeRequestCounter) countFollowing(ctx context.Context, tally *pullreq
 		if list, err = c.page(ctx, from, window, &cursor); err != nil {
 			return err
 		}
-		c.add(tally, list.Nodes, window)
+		c.add(tally, from, list.Nodes, window)
 	}
 	return nil
 }
@@ -205,8 +211,8 @@ func (c *mergeRequestCounter) page(ctx context.Context, from owner, window utils
 	return *reply.Data.Owner.MergeRequests, nil
 }
 
-// add counts the merge requests created inside the window.
-func (c *mergeRequestCounter) add(tally *pullrequests.Tally, list []mergeRequest, window utils.PullRequestWindow) {
+// add counts the merge requests an owner listed that were created inside the window.
+func (c *mergeRequestCounter) add(tally *pullrequests.Tally, from owner, list []mergeRequest, window utils.PullRequestWindow) {
 	for _, mr := range list {
 		if mr.CreatedAt.Before(window.Start) || !mr.CreatedAt.Before(window.End) {
 			continue
@@ -215,6 +221,6 @@ func (c *mergeRequestCounter) add(tally *pullrequests.Tally, list []mergeRequest
 		if mr.Author != nil && (mr.Author.Bot || tokenUser.MatchString(mr.Author.Username)) {
 			pr.Bot = mr.Author.Username
 		}
-		tally.Add(c.keys[strings.ToLower(mr.Project.FullPath)], pr)
+		tally.Add(c.keys[from][strings.ToLower(mr.Project.FullPath)], pr)
 	}
 }

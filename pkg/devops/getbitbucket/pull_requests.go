@@ -35,6 +35,8 @@ type pullRequestPage struct {
 //
 // Bitbucket Cloud can only list them one repository at a time, and allows about a thousand
 // requests per hour, so the repositories nobody touched in the period are not asked about.
+// Opening a pull request does not count as touching one: those opened in such a repository
+// from a fork or an old branch, and never merged, are missed.
 func CountPullRequests(platformConfig map[string]interface{}, repos []ProjectBranch) pullrequests.CountFunc {
 	token, _ := platformConfig["AccessToken"].(string)
 	users, _ := platformConfig["Users"].(string)
