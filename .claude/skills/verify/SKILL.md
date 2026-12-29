@@ -192,16 +192,22 @@ Compare against GoLC's **headline** total, which holds JSON out to match SonarQu
 
 ### Exercising the DevOps connectors
 
+**Which platforms to scan, always through the web UI:**
+
+- **The change touches specific platforms:** scan each of them.
+- **The change touches code shared by all platforms** (cloning, counting, reports, the
+  launcher): scan two platforms picked at random, and say which ones. `File` does not count
+  as one of the two, because it clones nothing.
+
 The connectors can only be tested against a real platform — local directories cannot reach
 the Azure NTLM path, GitLab group discovery or Bitbucket DC pagination. Long-lived test
 repositories already exist in `golc-`prefixed containers on each platform; ask the user for
 the org, group or project name and point GoLC at it. Nothing local is required.
 
 **Bitbucket Data Center runs locally**, in `~/golc-env/bitbucket-lab` (credentials in
-`~/golc-env/golc-bb-onprem.env`). When that folder exists, scan it whenever a change touches
-`BitBucketSRV` or code shared by all platforms (cloning, counting, reports, the launcher).
-Its built-in license expires 3 hours after startup and a restart renews it, so restart it
-first if it is stopped or has been up for more than about 2 hours:
+`~/golc-env/golc-bb-onprem.env`). Its built-in license expires 3 hours after startup and a
+restart renews it, so restart it first if it is stopped or has been up for more than about 2
+hours:
 
 ```bash
 docker ps --filter name=bitbucket-dc --format '{{.Status}}'      # empty = stopped
