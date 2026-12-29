@@ -42,6 +42,11 @@
       dialog li { display:flex; justify-content:space-between; gap:12px; padding:4px 8px 4px 0; border-bottom:1px solid var(--line); font-size:13px; }
       dialog li span { overflow-wrap:anywhere; }
       dialog li em { white-space:nowrap; }
+      /* Makes room for the last columns. The percentage says the same as the bar. */
+      @media (max-width:1400px) {
+        .share .track { display:none; }
+        .langs { white-space:normal; }
+      }
       @media (max-width:900px) {
         .top { flex-direction:column; gap:12px; }
         .steps { max-width:none; margin:0; }
@@ -138,7 +143,7 @@
         <section class="card" id="pullRequestsPerMonth">
           <header>
             <h2>Pull requests opened per month</h2>
-            <span class="muted small">{{.First.Format "Jan 2006"}} to {{.Last.Format "Jan 2006"}}, without bots</span>
+            <span class="muted small">{{.First.Format "Jan 2006"}} to {{.Last.Format "Jan 2006"}}</span>
           </header>
           {{$busiest := .Busiest}}
           <ol class="months">
@@ -167,7 +172,7 @@
                   <th class="sortable" data-column="language">Top languages <span class="arrow"></span></th>
                   <th class="sortable num" data-column="codelines">Code lines <span class="arrow"></span></th>
                   <th>Share of total</th>
-                  {{if .PullRequests}}<th class="sortable num" data-column="prs" title="Pull requests opened per month, without bots">PRs per month <span class="arrow"></span></th>{{end}}
+                  {{if .PullRequests}}<th class="sortable num" data-column="prs" title="Pull requests opened per month">PRs per month <span class="arrow"></span></th>{{end}}
                 </tr>
               </thead>
               <tbody id="repositoryTableBody">

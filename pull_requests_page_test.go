@@ -57,7 +57,7 @@ func TestPageShowsPullRequests(t *testing.T) {
 		utils.PullRequestCount{Months: [12]int{11: 6}, Bots: map[string]int{"<b>bot</b>": 2}})
 
 	checkPage(t, resultsPage(t), []string{
-		"1,806 in the last 12 months", "See the 42 not counted", "Dec 2025 to Nov 2026, without bots",
+		"1,806 in the last 12 months", "See the 42 not counted", "Dec 2025 to Nov 2026",
 		`title="December 2025: 1,200"`, `title="November 2026: 606"`, `data-prs="1800"`, `data-prs="6"`, "&lt;1",
 		"&lt;b&gt;bot&lt;/b&gt;",
 	}, []string{"Incomplete", "not available"})

@@ -42,6 +42,8 @@
       .grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:16px 20px; align-items:start; }
       .field .label { display:flex; align-items:center; gap:7px; font-size:13px; font-weight:600; }
       .field input, .field select, .folder input { display:block; width:100%; margin:5px 0 4px; padding:8px 10px; border:1px solid var(--border); border-radius:6px; background:#fff; color:inherit; font:inherit; height:39px; }
+      /* The browser's own arrow sits against the border, and cannot be moved. */
+      .field select { appearance:none; padding-right:36px; background:#fff url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%235b6b7b' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2 4l4 4 4-4'/%3E%3C/svg%3E") no-repeat right 14px center / 12px; }
       .field input[aria-invalid=true] { border-color:#b3261e; }
       .field .error { color:#b3261e; }
       .missing-branch { margin:8px 0 0; padding:0; border:0; font-size:13px; }
@@ -227,8 +229,7 @@
             </section>
             <section id="pullRequestsSection">
               <h3>Pull requests</h3>
-              <label class="check"><input type="checkbox" id="countPullRequests"> Count the pull requests of each repository</label>
-              <small>The ones opened in the last 12 full months, without those opened by bots</small>
+              <label class="check"><input type="checkbox" id="countPullRequests"> Count the pull requests opened in the last 12 full months</label>
             </section>
             <section id="speedSection">
               <h3>Speed and disk space</h3>

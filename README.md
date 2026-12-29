@@ -231,7 +231,7 @@ And three fields for anything else:
 
 #### Pull requests
 
-**Count the pull requests of each repository** is on by default for every platform. See
+**Count the pull requests opened in the last 12 full months** is on by default for every platform. See
 [Pull requests](#pull-requests) for what is counted. Switch it off if you only need lines of code.
 
 #### Speed and disk space

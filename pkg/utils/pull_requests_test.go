@@ -214,9 +214,9 @@ func TestPullRequestLinesInThePDF(t *testing.T) {
 		keys []string
 		want []string
 	}{
-		{[]string{"acme__api__main"}, []string{"Average: 2 per month. Total: 24 from December 2025 to November 2026, without bots."}},
+		{[]string{"acme__api__main"}, []string{"Average: 2 per month. Total: 24 from December 2025 to November 2026."}},
 		{[]string{"acme__api__main", "acme__secret__main"}, []string{
-			"Average: 2 per month. Total: 24 from December 2025 to November 2026, without bots.",
+			"Average: 2 per month. Total: 24 from December 2025 to November 2026.",
 			"Incomplete: the pull requests of 1 repository could not be read: no permission."}},
 		{[]string{"acme__secret__main", "other"}, []string{
 			"Not available: the pull requests of 2 repositories could not be read, for example: no permission."}},
