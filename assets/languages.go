@@ -45,6 +45,7 @@ var Languages = language.Languages{
 		LineComments:      []string{"*"},
 		MultiLineComments: [][]string{},
 		Extensions:        []string{".cbl", ".ccp", ".cob", ".cobol", ".cpy"},
+		CobolSyntax:       true,
 	},
 	// SonarQube reports Bicep under azureresourcemanager (sonar.azureresourcemanager.file.suffixes
 	// is .bicep), but it needs an entry of its own: GoLC's Azure Resource Manager one is
@@ -195,7 +196,7 @@ var Languages = language.Languages{
 		Extensions:        []string{".php", ".php3", ".php4", ".php5", ".phtml", ".inc"},
 		// Measured against SonarQube: a line holding only an open or close tag is not
 		// counted, while a tag sharing a line with code is.
-		NonCodeLines: []string{"<?php", "<?", "?>"},
+		NonCodeLines: []string{"<?php", "<?PHP", "<?", "?>"},
 	},
 	// sonar.postgres.file.suffixes (pgsql,psql). .sql stays with PL/SQL, which owns it
 	// by default in SonarQube.

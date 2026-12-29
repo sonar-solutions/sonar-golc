@@ -325,7 +325,7 @@ Azure Res. Manager | .bicep                                   | //              
 C                  | .c, .h                                   | //              | /* */
 C++                | .cpp, .cc, .cxx, .hpp, .hh, .hxx, ...    | //              | /* */
 C#                 | .cs, .razor                              | //              | /* */
-COBOL              | .cbl, .ccp, .cob, .cobol, .cpy           | *               |
+COBOL              | .cbl, .ccp, .cob, .cobol, .cpy           | *, / (column 7) |
 CSS                | .css                                     |                 | /* */
 CSS                | .scss, .sass, .less                      | //              | /* */
 Dart               | .dart                                    | //              | /* */
@@ -393,6 +393,21 @@ YAML               | .yaml, .yml                              | #               
 >
 > **Python docstrings are comments**, as in SonarQube. Any other triple-quoted string is
 > code, blank lines inside it included.
+>
+> **COBOL is read by column**, as in SonarQube: `*` or `/` in column 7 marks a comment, and
+> columns 1-6 and 73-80 are ignored. `COPY` statements and listing commands such as `EJECT`
+> are not counted. Source in free format is recognised and counted without columns.
+>
+> **YAML is recognised by SonarQube's own rules.** One top-level `trigger`, `variables`,
+> `pool`, `steps`, `stages`, `parameters`, `pr` or `resources` key is enough for a file to
+> count as Azure Pipelines, templates included. An `action.yml` counts as GitHub Actions, and
+> the files of a Helm chart as Kubernetes. A CloudFormation template needs its
+> `AWSTemplateFormatVersion` key. In folders whose name starts with a dot, except `.github`,
+> only GitHub Actions files count.
+>
+> **Some files share an extension with a language but hold none of it**, and SonarQube counts
+> no lines for them: PHP files with no `<?php` tag (often `.inc` files of another language)
+> and Visual Basic 6 classes, whose `.cls` belongs to Apex. GoLC leaves them out too.
 >
 > **R Markdown (`.Rmd`) and Kotlin scripts (`.kts`, such as `build.gradle.kts`) are not
 > counted**, because SonarQube reports no lines of code for them either.

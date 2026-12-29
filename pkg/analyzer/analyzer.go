@@ -25,11 +25,9 @@ type FileMetadata struct {
 func NewAnalyzer(
 	path string,
 	excludePaths []string,
-	excludeExtensions map[string]bool,
-	includeExtensions map[string]bool,
+	excludeExtensions, includeExtensions map[string]bool,
 	extensions map[string]string,
-	excludeFolderKeywords []string,
-	excludeFilePatterns []string,
+	excludeFolderKeywords, excludeFilePatterns []string,
 ) *Analyzer {
 	return &Analyzer{
 		SupportedExtensions:   NormalizeExtensions(extensions),
@@ -55,14 +53,15 @@ func (a *Analyzer) MatchingFiles() ([]FileMetadata, error) {
 		}
 
 		fileExtension := a.getFileExtension(path)
-		if a.canAdd(path, fileExtension) {
+		language := a.SupportedExtensions[fileExtension]
+		if a.canAdd(path, fileExtension) && !holdsNoCode(path, language) {
 			fm := FileMetadata{
 				FilePath:  path,
 				Extension: fileExtension,
 				// YAML and JSON are refined to their IaC dialect where the content says
 				// so, because SonarQube counts those by default and plain YAML/JSON not
 				// at all. Any other language is returned unchanged, unopened.
-				Language: RefineLanguage(path, a.SupportedExtensions[fileExtension]),
+				Language: RefineLanguage(a.path, path, language),
 			}
 			files = append(files, fm)
 		}
@@ -153,7 +152,7 @@ func dockerfileVariant(base string) (string, bool) {
 	return "", false
 }
 
-func (a *Analyzer) canAdd(path string, extension string) bool {
+func (a *Analyzer) canAdd(path, extension string) bool {
 	// Exact prefix-based path exclusion (legacy behaviour, still supported)
 	for _, pathToExclude := range a.excludePaths {
 		if strings.HasPrefix(path, pathToExclude) {

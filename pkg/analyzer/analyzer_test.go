@@ -300,3 +300,19 @@ func TestGetFileExtension_JenkinsfileVariants(t *testing.T) {
 		}
 	}
 }
+
+// Files that hold none of the code their extension stands for are left out of the scan.
+func TestMatchingFilesLeavesOutFilesWithoutCode(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "copybook.inc", "01 X PIC X.\n")
+	writeFile(t, dir, "Motor.cls", "VERSION 1.0 CLASS\nBEGIN\nEND\n")
+	want := writeFile(t, dir, "Account.cls", "public class Account {}\n")
+
+	files, err := NewAnalyzer(dir, nil, nil, nil, map[string]string{".inc": "PHP", ".cls": "Apex"}, nil, nil).MatchingFiles()
+	if err != nil {
+		t.Fatalf("MatchingFiles: %v", err)
+	}
+	if len(files) != 1 || files[0].FilePath != want || files[0].Language != "Apex" {
+		t.Errorf("got %+v, want only %s as Apex", files, want)
+	}
+}
