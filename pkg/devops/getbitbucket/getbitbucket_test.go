@@ -115,38 +115,6 @@ func TestIsProjectExcluded(t *testing.T) {
 	}
 }
 
-func TestFindLargestRepository(t *testing.T) {
-	branches := []ProjectBranch{
-		{RepoSlug: "repo-a", MainBranch: "main", LargestSize: 100},
-		{RepoSlug: "repo-b", MainBranch: "develop", LargestSize: 500},
-		{RepoSlug: "repo-c", MainBranch: "feature", LargestSize: 200},
-	}
-
-	var totalSize int
-	branch, slug := findLargestRepository(branches, &totalSize)
-
-	if slug != "repo-b" {
-		t.Errorf("expected repo-b, got %q", slug)
-	}
-	if branch != "develop" {
-		t.Errorf("expected develop, got %q", branch)
-	}
-	if totalSize != 800 {
-		t.Errorf("expected totalSize=800, got %d", totalSize)
-	}
-}
-
-func TestFindLargestRepository_Empty(t *testing.T) {
-	var totalSize int
-	branch, slug := findLargestRepository(nil, &totalSize)
-	if slug != "" || branch != "" {
-		t.Errorf("expected empty strings for nil input, got %q %q", slug, branch)
-	}
-	if totalSize != 0 {
-		t.Errorf("expected totalSize=0, got %d", totalSize)
-	}
-}
-
 func TestGetAuthHeader_Bearer(t *testing.T) {
 	tests := []struct {
 		users string

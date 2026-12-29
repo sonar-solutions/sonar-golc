@@ -1332,6 +1332,14 @@ func TestGetReposGithubBranches(t *testing.T) {
 		})
 	}
 
+	// Characters with a meaning in an address are part of the name.
+	branches["odd"] = []string{"fix/release#1", "100%"}
+	for name, want := range map[string]bool{"fix/release#1": true, "100%": true, "fix/release": false} {
+		if found, err := branchExists(ctx, client, testOrgName, "odd", name); found != want || err != nil {
+			t.Errorf("branchExists(%q) = %v, %v, want %v", name, found, err, want)
+		}
+	}
+
 	// A refusal is an error, and never "the branch does not exist".
 	found, err := branchExists(ctx, client, testOrgName, "refused", "main")
 	if found || err == nil {

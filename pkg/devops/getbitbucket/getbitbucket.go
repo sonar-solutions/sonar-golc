@@ -19,21 +19,18 @@ import (
 )
 
 type ProjectBranch struct {
-	Org         string
-	ProjectKey  string
-	RepoSlug    string
-	MainBranch  string
-	LargestSize int
+	Org        string
+	ProjectKey string
+	RepoSlug   string
+	MainBranch string
 }
 
 type SummaryStats struct {
-	LargestRepo       string
-	LargestRepoBranch string
-	NbRepos           int
-	EmptyRepo         int
-	TotalExclude      int
-	TotalArchiv       int
-	Analyzed          int
+	NbRepos      int
+	EmptyRepo    int
+	TotalExclude int
+	TotalArchiv  int
+	Analyzed     int
 }
 
 type AnalysisResult struct {
@@ -128,12 +125,10 @@ func GetProjectBitbucketListCloud(platformConfig map[string]interface{}, exclusi
 	var totalExclude, totalArchiv, emptyRepo, exludedprojects int
 	var nbRepos int
 
-	var largestRepoBranch, largesRepo string
 	var importantBranches []ProjectBranch
 	var projects []Projectc
 	var exclusionList *utils.ExclusionList
 	var err error
-	var totalSize int
 	loggers := utils.SharedLogger()
 
 	//	result := AnalysisResult{}
@@ -179,8 +174,6 @@ func GetProjectBitbucketListCloud(platformConfig map[string]interface{}, exclusi
 		return nil, err
 	}
 
-	largestRepoBranch, largesRepo = findLargestRepository(importantBranches, &totalSize)
-
 	result := AnalysisResult{
 		NumRepositories: nbRepos,
 		ProjectBranches: importantBranches,
@@ -191,46 +184,26 @@ func GetProjectBitbucketListCloud(platformConfig map[string]interface{}, exclusi
 	}
 
 	stats := SummaryStats{
-		LargestRepo:       largesRepo,
-		LargestRepoBranch: largestRepoBranch,
-		NbRepos:           nbRepos,
-		EmptyRepo:         emptyRepo,
-		TotalExclude:      totalExclude,
-		TotalArchiv:       totalArchiv,
-		Analyzed:          len(importantBranches),
+		NbRepos:      nbRepos,
+		EmptyRepo:    emptyRepo,
+		TotalExclude: totalExclude,
+		TotalArchiv:  totalArchiv,
+		Analyzed:     len(importantBranches),
 	}
 
 	// Persist the per-run repository breakdown for the ResultsAll page and the
 	// global PDF report. Scanned is derived from the sum.
 	utils.PersistScanSummary("Results", utils.NewScanSummary("bitbucket", len(importantBranches), totalArchiv, emptyRepo, totalExclude, 0), params.Choice)
 
-	printSummary(params.Organization, stats)
+	printSummary(stats)
 
 	return importantBranches, nil
 }
 
-func findLargestRepository(importantBranches []ProjectBranch, totalSize *int) (string, string) {
-
-	var largestRepoBranch, largesRepo string
-	largestRepoSize := 0
-
-	for _, branch := range importantBranches {
-		if branch.LargestSize > largestRepoSize {
-			largestRepoSize = branch.LargestSize
-			largestRepoBranch = branch.MainBranch
-			largesRepo = branch.RepoSlug
-
-		}
-		*totalSize += branch.LargestSize
-	}
-	return largestRepoBranch, largesRepo
-}
-
-func printSummary(Org string, stats SummaryStats) {
+func printSummary(stats SummaryStats) {
 
 	loggers := utils.SharedLogger()
 
-	loggers.Infof("✅ The largest Repository is <%s> in the organization <%s> with the branch <%s> ", stats.LargestRepo, Org, stats.LargestRepoBranch)
 	loggers.Infof("✅ Total Repositories that will be analyzed: %d - Find empty : %d - Excluded : %d - Archived : %d", stats.Analyzed, stats.EmptyRepo, stats.TotalExclude, stats.TotalArchiv)
 }
 
@@ -708,11 +681,10 @@ func getRepoAnalyse(params ParamsProjectBitbucket) ([]ProjectBranch, int, int, i
 			}
 
 			importantBranches = append(importantBranches, ProjectBranch{
-				Org:         params.Organization,
-				ProjectKey:  project.Key,
-				RepoSlug:    repo.Slug,
-				MainBranch:  branch,
-				LargestSize: 1,
+				Org:        params.Organization,
+				ProjectKey: project.Key,
+				RepoSlug:   repo.Slug,
+				MainBranch: branch,
 			})
 			loggers.Infof("\t\t✅ Repo %d: %s - Branch: %s", len(importantBranches), repo.Slug, branch)
 		}

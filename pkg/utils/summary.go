@@ -118,7 +118,8 @@ func NothingToAnalyzeReason(baseResultsDir string) string {
 	case summary.NoBranch > 0 && failed > 0:
 		return fmt.Sprintf("Branch %q was not found in %d of the repositories, and the branches of the other %d could not be read", summary.Branch, summary.NoBranch, failed)
 	case summary.NoBranch > 0:
-		return fmt.Sprintf("Branch %q was not found in any repository. Check its name, or choose to count the default branch instead", summary.Branch)
+		// "Checked", because a project whose repositories could not be listed is only in the log.
+		return fmt.Sprintf("Branch %q was not found in any repository (%d checked). Check its name, or choose to count the default branch instead", summary.Branch, summary.NoBranch)
 	case failed > 0:
 		return fmt.Sprintf("The branches of the repositories found could not be read (%d failed). Check that the token can read their code", failed)
 	default:

@@ -113,7 +113,7 @@ func TestNothingToAnalyzeReason(t *testing.T) {
 	}{
 		"no summary":             {nil, nil, ""},
 		"everything archived":    {&ScanSummary{Archived: 3}, nil, ""},
-		"no such branch":         {&ScanSummary{Branch: "dev", NoBranch: 3}, nil, `Branch "dev" was not found in any repository`},
+		"no such branch":         {&ScanSummary{Branch: "dev", NoBranch: 3}, nil, `Branch "dev" was not found in any repository (3 checked)`},
 		"some could not be read": {&ScanSummary{Branch: "dev", NoBranch: 3, Analyzed: 1}, failed, `Branch "dev" was not found in 3 of the repositories`},
 		"none could be read":     {&ScanSummary{Analyzed: 1}, failed, "The branches of the repositories found could not be read (1 failed)"},
 	} {
