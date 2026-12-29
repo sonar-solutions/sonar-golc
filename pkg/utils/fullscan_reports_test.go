@@ -22,9 +22,10 @@ func TestReportFileName(t *testing.T) {
 		"local folders":          {Globalinfo{DevOpsPlatform: "file", ScanDate: date}, "GoLC_Local-folders_2026-12-29_full-scan.pdf"},
 		"path and quotes":        {Globalinfo{Organization: `../"a\b"`, ScanDate: date}, "GoLC_a-b_2026-12-29_full-scan.pdf"},
 		"accents":                {Globalinfo{Organization: "Société Générale", ScanDate: date}, "GoLC_Société-Générale_2026-12-29_full-scan.pdf"},
+		"date with a path":       {Globalinfo{Organization: "acme", ScanDate: "../2026/12"}, "GoLC_acme_2026-12_full-scan.pdf"},
 		"no date":                {Globalinfo{Organization: "acme"}, "GoLC_acme_full-scan.pdf"},
 		"very long": {Globalinfo{Organization: strings.Repeat("group,", 100), ScanDate: date},
-			"GoLC_" + strings.Repeat("group-", 9) + "group_2026-12-29_full-scan.pdf"},
+			"GoLC_" + strings.Repeat("group-", 8) + "gr_2026-12-29_full-scan.pdf"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -39,6 +40,16 @@ func TestReportFileName(t *testing.T) {
 				t.Errorf("got %q, want %q", got, tc.want)
 			}
 		})
+	}
+
+	// The longest name there can be still fits the usual limit of 255 bytes.
+	dir := t.TempDir()
+	data, _ := json.Marshal(Globalinfo{Organization: strings.Repeat("𠀀", 100), ScanDate: date})
+	if err := os.WriteFile(filepath.Join(dir, "GlobalReport.json"), data, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if got := ReportFileName(RepositoryCSVFile, dir, FullScan); len(got) > 255 {
+		t.Errorf("%d bytes: %q", len(got), got)
 	}
 
 	if got := ReportFileName(RepositoryCSVFile, t.TempDir(), Selection); got != "GoLC_selection_repositories.csv" {

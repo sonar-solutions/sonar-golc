@@ -22,8 +22,9 @@ const (
 	Selection = "selection"
 )
 
-// maxOwnerLength keeps a long list of GitLab groups from making a name no disk accepts.
-const maxOwnerLength = 60
+// maxOwnerLength keeps a long list of GitLab groups from making a name no disk accepts: the
+// limit is usually 255 bytes, and a letter takes up to four.
+const maxOwnerLength = 50
 
 // ReportFileName names a report of the scan in directory. pattern is GlobalReportFile or
 // RepositoryCSVFile, and scope is FullScan or Selection. The date is the scan's and not the
@@ -35,7 +36,7 @@ func ReportFileName(pattern, directory, scope string) string {
 		return fmt.Sprintf(pattern, scope)
 	}
 	var parts []string
-	for _, part := range []string{reportOwner(info), info.ScanDate, scope} {
+	for _, part := range []string{reportOwner(info), fileNamePart(info.ScanDate), scope} {
 		if part != "" {
 			parts = append(parts, part)
 		}
