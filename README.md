@@ -275,9 +275,11 @@ GitLab. It is empty on GitHub, which has no such level.
 
 Archived and empty repositories are not counted. **See the N not counted** lists them by name.
 
-The scan's raw figures are JSON files in the `Results/` folder next to the binary, which the
-dashboard reads: `GlobalReport.json` for the totals, `byfile-report/` for each repository's
-files and `bylanguage-report/` for its languages.
+The scan also saves both for the full scan in the `Results/` folder next to the binary, as
+`GlobalReport_full-scan.pdf` and `RepositorySummary_full-scan.csv`. Nothing you leave out on
+the dashboard changes those two. The JSON files beside them are what the dashboard reads:
+`GlobalReport.json` for the totals, `byfile-report/` for each repository's files and
+`bylanguage-report/` for its languages.
 
 ### Refining the results
 

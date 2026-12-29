@@ -412,7 +412,8 @@ func TestReportsAreNamedAfterWhatTheyCover(t *testing.T) {
 	check("full-scan")
 }
 
-// A copy left in Results would go stale with the next change of the selection.
+// The full scan's reports in Results are the scan's to write: a download must neither replace
+// them nor leave a copy that goes stale with the next change of the selection.
 func TestDownloadingLeavesNothingInResults(t *testing.T) {
 	setupResultsFixture(t)
 	list := func() (files []string) {
@@ -631,6 +632,10 @@ func TestSameNamedRepositoriesAreToldApart(t *testing.T) {
 		if detail.TotalCodeLines != lines || detail.Project != project {
 			t.Errorf("%s: page shows %q with %d lines, want %d", project, detail.Project, detail.TotalCodeLines, lines)
 		}
+	}
+
+	if pdf := readReport(t, reportPDF); !strings.Contains(pdf, "Payments/api") || !strings.Contains(pdf, "Orders/api") {
+		t.Error("the PDF should say which project each repository is in")
 	}
 
 	// Leaving one out keeps the other.

@@ -325,59 +325,6 @@ func TestDataFunctions(t *testing.T) {
 			t.Error("getRepositoryData should sort repositories by CodeLines descending")
 		}
 	})
-
-	t.Run("getOtherBranchesData function", func(t *testing.T) {
-		// Create analysis result file
-		analysisResultData := `{
-			"NumRepositories": 1,
-			"ProjectBranches": [
-				{
-					"Org": "test-org",
-					"RepoSlug": "test-repo",
-					"MainBranch": "main"
-				}
-			]
-		}`
-
-		err = os.WriteFile(testAnalysisResultFile, []byte(analysisResultData), 0644)
-		if err != nil {
-			t.Fatalf("Failed to create analysis result file: %v", err)
-		}
-
-		// Create multiple branch reports
-		mainBranchData := `{"TotalLines": 5000, "TotalBlankLines": 500, "TotalComments": 1000, "TotalCodeLines": 3500}`
-		developBranchData := `{"TotalLines": 4500, "TotalBlankLines": 450, "TotalComments": 900, "TotalCodeLines": 3150}`
-
-		mainBranchPath := filepath.Join(testByFileReportDir, "Result_test-org__test-repo__main_byfile.json")
-		developBranchPath := filepath.Join(testByFileReportDir, "Result_test-org__test-repo__develop_byfile.json")
-
-		err = os.WriteFile(mainBranchPath, []byte(mainBranchData), 0644)
-		if err != nil {
-			t.Fatalf("Failed to create main branch report: %v", err)
-		}
-
-		err = os.WriteFile(developBranchPath, []byte(developBranchData), 0644)
-		if err != nil {
-			t.Fatalf("Failed to create develop branch report: %v", err)
-		}
-
-		spec, _ := utils.PlatformSpecFor("github")
-		branches := getOtherBranchesData(spec, utils.ProjectBranch{
-			Org: testOrgNameRA, RepoSlug: testRepoNameRA, MainBranch: testBranchName,
-		})
-
-		// Should find the develop branch (excluding main)
-		if len(branches) == 0 {
-			t.Error("getOtherBranchesData should find other branches")
-		}
-
-		// Verify that main branch is excluded
-		for _, branch := range branches {
-			if branch.Branch == testBranchName {
-				t.Error("getOtherBranchesData should exclude the current branch")
-			}
-		}
-	})
 }
 
 // TestHTTPHandlers tests HTTP handler functions

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"testing"
 )
 
@@ -216,6 +217,9 @@ func TestWriteGlobalReport(t *testing.T) {
 	if err := WriteGlobalReport(&pdf, base, ReportSelection{}); err == nil {
 		t.Error("a report without GlobalReport.json should be an error")
 	}
+	if pdf.Len() != 0 {
+		t.Errorf("a failed report wrote %d bytes", pdf.Len())
+	}
 
 	info, _ := json.Marshal(Globalinfo{Organization: "acme", TotalLinesOfCode: "100", NumberRepos: 1})
 	if err := os.WriteFile(filepath.Join(base, "GlobalReport.json"), info, 0644); err != nil {
@@ -227,14 +231,60 @@ func TestWriteGlobalReport(t *testing.T) {
 	if !bytes.HasPrefix(pdf.Bytes(), []byte("%PDF-")) {
 		t.Error("the report is not a PDF")
 	}
-	// Reports are sent, not stored: the results folder holds what the scan wrote.
-	entries, err := os.ReadDir(base)
+}
+
+func TestRepositoriesSharingANameAreQualifiedInTheReport(t *testing.T) {
+	base := t.TempDir()
+	writeRepoFixtures(t, base, "gitlab", []ProjectBranch{
+		{Org: "acme", Namespace: "acme/pay/api", RepoSlug: "api", MainBranch: testBranchMain},
+		{Org: "acme", Namespace: "acme/ord/eu/api", RepoSlug: "api", MainBranch: testBranchMain},
+		{Org: "acme", Namespace: "acme/ord/web", RepoSlug: "web", MainBranch: "release/1.0"},
+	}, 100, 200, 300)
+	_, totals, err := CollectResultTotals(base, nil, LanguageExclusion{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, entry := range entries {
-		if name := entry.Name(); !entry.IsDir() && name != "GlobalReport.json" {
-			t.Errorf("the report left %s behind", name)
+	nameRepositories(totals, repositoryLabels(base))
+	var got []string
+	for _, repo := range RankTopRepositories(totals, 3) {
+		got = append(got, repo.Repo+" "+repo.Branch)
+	}
+	if want := "web release/1.0,acme/ord/eu/api main,acme/pay/api main"; strings.Join(got, ",") != want {
+		t.Errorf("repositories are called %v, want %s", got, want)
+	}
+	folders := t.TempDir()
+	writeRepoFixtures(t, folders, "file", []ProjectBranch{{RepoSlug: "web", MainBranch: "file"}}, 10)
+	if got := repositoryLabels(folders)["web"]; got != (repositoryLabel{repo: "web"}) {
+		t.Errorf("a local folder is labelled %+v, want its name without a branch", got)
+	}
+	if labels := repositoryLabels(t.TempDir()); len(labels) != 0 {
+		t.Errorf("labels = %v without an inventory, want none", labels)
+	}
+}
+
+func TestWriteFullScanReports(t *testing.T) {
+	base := t.TempDir()
+	writeRepoFixtures(t, base, "github", []ProjectBranch{{Org: "acme", RepoSlug: "svc", MainBranch: testBranchMain}}, 100)
+
+	// Without the totals there is no PDF, but the CSV does not depend on them.
+	if err := WriteFullScanReports(base); err == nil {
+		t.Error("a missing GlobalReport.json should be reported")
+	}
+	if _, err := os.Stat(filepath.Join(base, "GlobalReport_full-scan.pdf")); !os.IsNotExist(err) {
+		t.Errorf("a failed report should leave no file behind (err=%v)", err)
+	}
+
+	info, _ := json.Marshal(Globalinfo{Organization: "acme", TotalLinesOfCode: "100", NumberRepos: 1})
+	if err := os.WriteFile(filepath.Join(base, "GlobalReport.json"), info, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteFullScanReports(base); err != nil {
+		t.Fatalf("WriteFullScanReports: %v", err)
+	}
+	for name, start := range map[string]string{"GlobalReport_full-scan.pdf": "%PDF-", "RepositorySummary_full-scan.csv": "#,Organization,"} {
+		content, err := os.ReadFile(filepath.Join(base, name))
+		if err != nil || !strings.HasPrefix(string(content), start) {
+			t.Errorf("%s starts with %.20q, %v; want %q", name, content, err, start)
 		}
 	}
 }

@@ -33,23 +33,20 @@ const keySeparator = "__"
 // component containing a path separator — a GitLab subgroup like `group/subgroup`, or
 // a branch like `release/1.0` — would otherwise turn the file name into a nested path.
 //
-// Separators become `_`, deliberately matching what the reporters do when they write
-// the file (see the `strings.Replace(OutputName, "/", "_", -1)` in
-// pkg/reporter/json). Deleting them instead would be equally safe against
-// traversal but would name a file that is not the one on disk, so every repository
-// with a subgroup or a slashed branch would silently go missing from the reports.
-//
-// A single `_` is unambiguous here because the fields are joined by `__`.
+// Separators become `~`, which none of these names can contain: git forbids it in a branch,
+// GitLab in a group and Azure DevOps in a project. So `team/backend` and `team_backend` keep
+// separate files, where `_` would have one overwrite the other.
 //
 // Traversal is impossible once no separator remains, so `..` needs no special case:
-// `../..` normalizes to `.._..`, an ordinary file name fragment.
+// `../..` normalizes to `..~..`, an ordinary file name fragment.
 //
-// This is the one definition used for both path building and key building. While the
+// This is the one definition, used to write the files, to find them again and to build the
+// keys. While the
 // results page and the report generators had separate rules, they derived different
 // keys for the same repository and a deselection applied to one but not the other.
 func SanitizeResultComponent(component string) string {
-	component = strings.ReplaceAll(component, "/", "_")
-	component = strings.ReplaceAll(component, "\\", "_")
+	component = strings.ReplaceAll(component, "/", "~")
+	component = strings.ReplaceAll(component, "\\", "~")
 	return strings.ReplaceAll(component, "\x00", "")
 }
 

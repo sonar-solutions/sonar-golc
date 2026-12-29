@@ -17,7 +17,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -175,18 +174,6 @@ type RepositoryLanguageData struct {
 	Reselects string `json:"-"`
 }
 
-type BranchData struct {
-	Branch      string `json:"Branch"`
-	Lines       int    `json:"Lines"`
-	BlankLines  int    `json:"BlankLines"`
-	Comments    int    `json:"Comments"`
-	CodeLines   int    `json:"CodeLines"`
-	LinesF      string `json:"LinesF"`
-	BlankLinesF string `json:"BlankLinesF"`
-	CommentsF   string `json:"CommentsF"`
-	CodeLinesF  string `json:"CodeLinesF"`
-}
-
 type RepositoryDetailData struct {
 	Repository       string                   `json:"Repository"`
 	MainBranch       string                   `json:"MainBranch"`
@@ -206,11 +193,10 @@ type RepositoryDetailData struct {
 	Tree *utils.FolderNode `json:"Tree"`
 	// Folders are the folders left out, FoldersCodeLines the code lines they would add,
 	// and FullCodeLines the total with them counted.
-	Folders          []string     `json:"Folders,omitempty"`
-	FoldersCodeLines int          `json:"FoldersCodeLines,omitempty"`
-	FullCodeLines    int          `json:"FullCodeLines"`
-	OtherBranches    []BranchData `json:"OtherBranches"`
-	Platform         string       `json:"Platform"`
+	Folders          []string `json:"Folders,omitempty"`
+	FoldersCodeLines int      `json:"FoldersCodeLines,omitempty"`
+	FullCodeLines    int      `json:"FullCodeLines"`
+	Platform         string   `json:"Platform"`
 	// ShareOfTotal is the repository's percentage of everything counted.
 	ShareOfTotal float64 `json:"ShareOfTotal"`
 	// RepoKey identifies the repository to /api/repo-languages and /api/repo-folders.
@@ -636,60 +622,6 @@ func detectPlatformAndReadAnalysis() (string, []byte, error) {
 	return spec.Name, data, err
 }
 
-// getOtherBranchesData returns the figures of a repository's other branches, from the
-// by-file results that differ from the given one in the branch alone.
-func getOtherBranchesData(spec utils.PlatformSpec, current ProjectBranch) []BranchData {
-	var branches []BranchData
-
-	anyBranch := current
-	anyBranch.MainBranch = "*"
-	matches, err := filepath.Glob(spec.ByFilePath(resultsBaseDir, anyBranch))
-	if err != nil {
-		fmt.Printf("Warning: Could not search for branch files: %v\n", err)
-		return branches
-	}
-
-	for _, filePath := range matches {
-		_, _, branchName, ok := utils.ParseResultFileName(filepath.Base(filePath))
-		if !ok || filePath == spec.ByFilePath(resultsBaseDir, current) {
-			continue
-		}
-
-		data, err := os.ReadFile(filePath)
-		if err != nil {
-			fmt.Printf("Warning: Could not read branch file %s: %v\n", filePath, err)
-			continue
-		}
-
-		var branchReport struct {
-			TotalLines      int `json:"TotalLines"`
-			TotalBlankLines int `json:"TotalBlankLines"`
-			TotalComments   int `json:"TotalComments"`
-			TotalCodeLines  int `json:"TotalCodeLines"`
-		}
-
-		err = json.Unmarshal(data, &branchReport)
-		if err != nil {
-			fmt.Printf("Warning: Could not parse branch file %s: %v\n", filePath, err)
-			continue
-		}
-
-		branches = append(branches, BranchData{
-			Branch:      branchName,
-			Lines:       branchReport.TotalLines,
-			BlankLines:  branchReport.TotalBlankLines,
-			Comments:    branchReport.TotalComments,
-			CodeLines:   branchReport.TotalCodeLines,
-			LinesF:      utils.FormatCodeLines(float64(branchReport.TotalLines)),
-			BlankLinesF: utils.FormatCodeLines(float64(branchReport.TotalBlankLines)),
-			CommentsF:   utils.FormatCodeLines(float64(branchReport.TotalComments)),
-			CodeLinesF:  utils.FormatCodeLines(float64(branchReport.TotalCodeLines)),
-		})
-	}
-
-	return branches
-}
-
 // getRepositoryDetailData builds the page of the repository with the given key.
 func getRepositoryDetailData(repoKey string) (*RepositoryDetailData, error) {
 	spec, branch, err := utils.FindRepository(resultsBaseDir, repoKey)
@@ -785,9 +717,6 @@ func getRepositoryDetailData(repoKey string) (*RepositoryDetailData, error) {
 		return formattedLanguages[i].Language < formattedLanguages[j].Language
 	})
 
-	// Get other branches by finding all byfile reports for this repository
-	otherBranches := getOtherBranchesData(spec, branch)
-
 	totalLines := byFileReport.TotalLines - foldersTotal.Lines
 	totalBlankLines := byFileReport.TotalBlankLines - foldersTotal.BlankLines
 	totalComments := byFileReport.TotalComments - foldersTotal.Comments
@@ -812,7 +741,6 @@ func getRepositoryDetailData(repoKey string) (*RepositoryDetailData, error) {
 		Folders:          folders.Folders,
 		FoldersCodeLines: foldersCodeLines,
 		FullCodeLines:    totalCodeLines + foldersCodeLines,
-		OtherBranches:    otherBranches,
 		Platform:         spec.Name,
 		ShareOfTotal:     percentOf(totalCodeLines, snapshot().TotalCodeLines()),
 		RepoKey:          repoKey,
@@ -2047,18 +1975,19 @@ func selectionActive(deselected []utils.DeselectedRepo, excluded utils.LanguageE
 // report is a file the dashboard offers for download.
 type report struct {
 	contentType string
-	filename    string // with a %s for what it covers
+	filename    string // with a %s for what it covers: utils.FullScan or utils.Selection
 	write       func(w io.Writer, resultsDir string, selection utils.ReportSelection) error
 }
 
 // reports are the downloads, by their name under /reports/.
 var reports = map[string]report{
-	"global-report.pdf":      {"application/pdf", "GlobalReport_%s.pdf", utils.WriteGlobalReport},
-	"repository-summary.csv": {"text/csv; charset=utf-8", "RepositorySummary_%s.csv", utils.WriteRepositoryCSV},
+	"global-report.pdf":      {"application/pdf", utils.GlobalReportFile, utils.WriteGlobalReport},
+	"repository-summary.csv": {"text/csv; charset=utf-8", utils.RepositoryCSVFile, utils.WriteRepositoryCSV},
 }
 
 // handleReport builds the requested report for what the page counts right now, and sends
 // it without keeping a copy: a report left on disk would go stale with the next change.
+// The full scan's own reports are in the results folder, written by the scan.
 //
 // The file is named after what it covers, because it gets detached from the dashboard and
 // emailed: two files called GlobalReport.pdf that disagree about the total would be
@@ -2090,9 +2019,9 @@ func writeReport(w io.Writer, requested report) (scope string, err error) {
 
 	deselected := utils.LoadDeselectedRepos(resultsBaseDir)
 	excluded := utils.LoadLanguageExclusion(resultsBaseDir)
-	scope = "full-scan"
+	scope = utils.FullScan
 	if selectionActive(deselected, excluded) {
-		scope = "selection"
+		scope = utils.Selection
 	}
 	return scope, requested.write(w, resultsBaseDir, utils.ReportSelection{
 		Deselected: deselected,

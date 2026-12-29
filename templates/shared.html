@@ -165,6 +165,7 @@
       async function download(event) {
         event.preventDefault();
         const link = event.currentTarget;
+        if (link.getAttribute('aria-busy') === 'true') return; // pressed again from the keyboard
         const label = link.querySelector('span');
         const original = label.textContent;
         link.setAttribute('aria-busy', 'true');

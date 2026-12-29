@@ -96,7 +96,7 @@ func (j JsonReporter) writeJson(jsonReport *report) error {
 		return err
 	}
 
-	outputName := strings.Replace(j.OutputName, "/", "_", -1)
+	outputName := utils.SanitizeResultComponent(j.OutputName)
 	if !strings.HasSuffix(outputName, ".json") {
 		outputName += ".json"
 	}

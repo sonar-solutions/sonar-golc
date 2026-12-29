@@ -145,13 +145,12 @@ func TestRepositoryCSVHonoursDeselectionForSubgroupOrg(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// File names are spelled out as the reporters actually write them —
-	// strings.Replace(OutputName, "/", "_", -1) — and deliberately NOT built by calling
-	// SanitizeResultComponent. Deriving the fixture from the function under test would
+	// File names are spelled out as the scan writes them, and deliberately NOT built by
+	// calling SanitizeResultComponent. Deriving the fixture from the function under test would
 	// make this pass for any substitution rule, including one that never finds the file.
 	const (
-		onDiskOrg    = "group_subgroup"
-		onDiskBranch = "release_1.0"
+		onDiskOrg    = "group~subgroup"
+		onDiskBranch = "release~1.0"
 	)
 	writeByFile := func(repo string, code int) {
 		name := fmt.Sprintf("Result_%s__%s__%s_byfile.json", onDiskOrg, repo, onDiskBranch)
@@ -173,7 +172,7 @@ func TestRepositoryCSVHonoursDeselectionForSubgroupOrg(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Both repositories must be found at all — separators mapped to "_" is what makes
+	// Both repositories must be found at all — separators mapped to "~" is what makes
 	// the file names resolve.
 	rows := readCSV(t, "Results", ReportSelection{Deselected: LoadDeselectedRepos("Results")})
 	if len(rows) != 4 {

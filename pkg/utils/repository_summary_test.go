@@ -582,3 +582,13 @@ func TestRepositoryCSVReportsMissingResults(t *testing.T) {
 		t.Error("a CSV without any results should be an error, not an empty file")
 	}
 }
+
+func TestCSVNamesAreNotRunAsFormulas(t *testing.T) {
+	row := repositoryCSVRow(RepositoryData{Number: 1, Organization: "+acme", Project: "-pay", Repository: "@angular", Branch: "=1+1", CodeLines: 7})
+	if got := strings.Join(row[:5], "|"); got != "1|'+acme|'-pay|'@angular|'=1+1" {
+		t.Errorf("row = %s, want every name kept as text", got)
+	}
+	if got := csvText("web-app"); got != "web-app" {
+		t.Errorf("csvText(web-app) = %q, want it unchanged", got)
+	}
+}

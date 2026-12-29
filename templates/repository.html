@@ -108,18 +108,6 @@
           <div class="row heads"><span>In total?</span><span>Folder</span><span class="mostly">Mostly</span><span class="bar"></span><span class="r">Code lines</span><span class="r">Share of repo</span><span class="r">Files</span></div>
           <div id="tree"></div>
         </section>
-
-        {{if .OtherBranches}}
-        <section class="card">
-          <header><h2>Other branches</h2></header>
-          <div class="scroll">
-            <table>
-              <thead><tr><th>Branch</th><th class="num">Code lines</th><th class="num">Comments</th><th class="num">Blank lines</th><th class="num">All lines</th></tr></thead>
-              <tbody>{{range .OtherBranches}}<tr><td>{{.Branch}}</td><td class="num"><b>{{.CodeLinesF}}</b></td><td class="num">{{.CommentsF}}</td><td class="num">{{.BlankLinesF}}</td><td class="num">{{.LinesF}}</td></tr>{{end}}</tbody>
-            </table>
-          </div>
-        </section>
-        {{end}}
       </main>
     </div>
 

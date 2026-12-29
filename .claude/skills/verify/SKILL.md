@@ -228,12 +228,12 @@ interactively — which exits 1 in a non-TTY. An explicit port also makes
 | Totals and tables | `/api/global-info`, `/api/repositories`, `/api/languages`, `/api/scan-summary` |
 | What did not get counted | `/api/skipped-repositories`, `/api/deselected` |
 | One repository's detail page | `/repository/<key>` |
-| Reports (built per request, nothing is written to `Results/`) | `/reports/global-report.pdf`, `/reports/repository-summary.csv` |
+| Reports (built per request and not saved; the scan itself writes the `_full-scan` pair to `Results/`) | `/reports/global-report.pdf`, `/reports/repository-summary.csv` |
 | Leave a folder out | `POST /api/repo-folders` with `{"Key":"<key>","Folder":"src/gen","Counted":false}` |
 | Change selection | `POST /api/deselected` with `{"Keys":["<org>__<repo>__<branch>"]}`; `{"Keys":[]}` resets |
 
 Keys are the result-file stem: `<org, project or direct GitLab group>__<repo>__<branch>`, with `/`
-in any component replaced by `_` — except the `File` platform, whose results carry no org or
+in any component replaced by `~` — except the `File` platform, whose results carry no org or
 branch, so the key is the bare repo name. `POST` answers with
 `{DeselectedCount, CountedRepositories, TotalLinesOfCode, RawTotalLinesOfCode, Ignored}`,
 and refuses to deselect everything with 422. Both reports follow the selection: check the

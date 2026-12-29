@@ -82,19 +82,16 @@ func TestDeselectionKeyNormalizesPathSeparators(t *testing.T) {
 	}
 }
 
-func TestSanitizeResultComponentMatchesWhatReportersWrite(t *testing.T) {
-	// The reporters write result files after replacing "/" with "_" (see
-	// strings.Replace(OutputName, "/", "_", -1) in pkg/reporter/{json,csv,pdf}). The
-	// readers must apply the same substitution: deleting the separator instead would
-	// be equally traversal-safe but would look for a file that does not exist, so a
-	// GitLab subgroup or a slashed branch would vanish from the reports.
-	const writerRule = "_"
-	if got := SanitizeResultComponent("group/subgroup"); got != "group"+writerRule+"subgroup" {
-		t.Errorf("SanitizeResultComponent(\"group/subgroup\") = %q, want %q — must match the reporters' substitution",
-			got, "group"+writerRule+"subgroup")
-	}
-	if got := SanitizeResultComponent("release/1.0"); got != "release_1.0" {
-		t.Errorf("SanitizeResultComponent(\"release/1.0\") = %q, want %q", got, "release_1.0")
+// Groups that differ only in a separator must not share a result file: the second one would
+// overwrite the first one's lines.
+func TestSanitizeResultComponentKeepsNamesApart(t *testing.T) {
+	seen := map[string]string{}
+	for _, name := range []string{"acme/team/backend", "acme/team_backend", "acme_team/backend", "acme_team_backend"} {
+		got := SanitizeResultComponent(name)
+		if other, taken := seen[got]; taken {
+			t.Errorf("%q and %q both become %q", name, other, got)
+		}
+		seen[got] = name
 	}
 }
 
@@ -131,9 +128,9 @@ func TestDeselectionKeyAgreesWithSanitizedFileName(t *testing.T) {
 func TestSanitizeResultComponent(t *testing.T) {
 	cases := map[string]string{
 		"plain":          "plain",
-		"group/subgroup": "group_subgroup",
-		"back\\slash":    "back_slash",
-		"../escape":      ".._escape",
+		"group/subgroup": "group~subgroup",
+		"back\\slash":    "back~slash",
+		"../escape":      "..~escape",
 		"keeps_under":    "keeps_under",
 		"keeps-dash.1":   "keeps-dash.1",
 	}

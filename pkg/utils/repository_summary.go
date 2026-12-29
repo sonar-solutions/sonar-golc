@@ -274,15 +274,24 @@ func WriteRepositoryCSV(w io.Writer, directory string, selection ReportSelection
 	return csv.NewWriter(w).WriteAll(rows)
 }
 
+// csvText keeps a spreadsheet from running a name as a formula, which it does when the name
+// starts with one of these characters, as the folder "@angular" or the branch "=1+1" do.
+func csvText(name string) string {
+	if name != "" && strings.ContainsRune("=+-@\t\r", rune(name[0])) {
+		return "'" + name
+	}
+	return name
+}
+
 // repositoryCSVRow builds one repository's CSV row, padding the language columns so
 // every row has the same width regardless of how many languages a repository has.
 func repositoryCSVRow(repo RepositoryData) []string {
 	row := []string{
 		strconv.Itoa(repo.Number),
-		repo.Organization,
-		repo.Project,
-		repo.Repository,
-		repo.Branch,
+		csvText(repo.Organization),
+		csvText(repo.Project),
+		csvText(repo.Repository),
+		csvText(repo.Branch),
 		strconv.Itoa(repo.Lines),
 		strconv.Itoa(repo.BlankLines),
 		strconv.Itoa(repo.Comments),

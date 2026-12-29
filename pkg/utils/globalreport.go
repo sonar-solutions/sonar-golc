@@ -147,8 +147,14 @@ func WriteGlobalReport(w io.Writer, directory string, selection ReportSelection)
 		}
 		rawTotalLOC = FormatCodeLines(float64(repoTotalsSum(allRepoTotals)))
 	}
+	nameRepositories(repoTotals, repositoryLabels(directory))
 	languages := withCountedLines(rankedLanguages(totals), repoTotals)
 	ginfo = AdjustGlobalInfo(ginfo, languages, repoTotals, len(deselected), selection.Excluded)
+
+	// Named as in the table below, where a repository that shares its name is told apart.
+	if largest := RankTopRepositories(repoTotals, 1); len(largest) > 0 {
+		ginfo.LargestRepository = largest[0].Repo
+	}
 
 	// Repositories the analysis phase could not complete (clone timeout/failure or
 	// counting error). Surfaced in the PDF so a large scan that skips a few problem
@@ -170,6 +176,50 @@ func WriteGlobalReport(w io.Writer, directory string, selection ReportSelection)
 		RepoTotals:   repoTotals,
 		Excluded:     selection.Excluded,
 	})
+}
+
+// repositoryLabel is what the report calls a repository and its branch.
+type repositoryLabel struct{ repo, branch string }
+
+// repositoryLabels returns the labels by key: the names in the inventory, with the project,
+// group or organization in front of a repository when another one has the same name. Empty
+// when the inventory cannot be read, which leaves the names of the result files.
+func repositoryLabels(directory string) map[string]repositoryLabel {
+	labels := map[string]repositoryLabel{}
+	spec, inventory, err := DetectPlatform(directory)
+	if err != nil {
+		return labels
+	}
+	var analysis AnalysisResult
+	if err := json.Unmarshal(inventory, &analysis); err != nil {
+		return labels
+	}
+	repositories := spec.PreferredBranches(analysis.ProjectBranches)
+	sameName := map[string]int{}
+	for _, repo := range repositories {
+		sameName[repo.RepoSlug]++
+	}
+	for _, repo := range repositories {
+		label := repositoryLabel{repo: repo.RepoSlug}
+		if !spec.singleComponent { // a local folder has no branch
+			label.branch = repo.MainBranch
+		}
+		if sameName[repo.RepoSlug] > 1 {
+			label.repo = spec.FirstPart(repo) + "/" + repo.RepoSlug
+		}
+		labels[spec.DeselectionKey(repo)] = label
+	}
+	return labels
+}
+
+// nameRepositories gives the repositories their labels. The names they come with are those of
+// the result files, where a "/" is written differently.
+func nameRepositories(repoTotals []RepoTotal, labels map[string]repositoryLabel) {
+	for i := range repoTotals {
+		if label, ok := labels[repoTotals[i].Key]; ok {
+			repoTotals[i].Repo, repoTotals[i].Branch = label.repo, label.branch
+		}
+	}
 }
 
 // RepoTotal is one repository's contribution to the global totals, as recovered
@@ -1146,6 +1196,13 @@ func renderGlobalPDF(w io.Writer, content globalPDFContent) error {
 		}
 		return s
 	}
+	// A name with its project in front is told apart by its end, so that is what is kept.
+	repoOrNA := func(s string) string {
+		if len(s) > 18 && strings.Contains(s, "/") {
+			return "..." + s[len(s)-15:]
+		}
+		return valOrNA(s)
+	}
 	// Translate before valOrNA so its byte-based truncation operates on the
 	// single-byte Windows-1252 encoding (byte slice == rune slice) — this both
 	// prevents mojibake for an accented largest-repo name and avoids splitting a
@@ -1160,7 +1217,7 @@ func renderGlobalPDF(w io.Writer, content globalPDFContent) error {
 	cards := []statCard{
 		{locTitle, valOrNA(tr(ginfo.TotalLinesOfCode)), 0, 115, 186},
 		{reposTitle, fmt.Sprintf("%d", ginfo.NumberRepos), 0, 168, 110},
-		{"Largest Repo", valOrNA(tr(ginfo.LargestRepository)), 241, 146, 49},
+		{"Largest Repo", repoOrNA(tr(ginfo.LargestRepository)), 241, 146, 49},
 		{"Largest Repo LOC", valOrNA(tr(ginfo.LinesOfCodeLargestRepo)), 167, 86, 180},
 	}
 	for i, c := range cards {

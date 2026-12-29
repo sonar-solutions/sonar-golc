@@ -1858,6 +1858,11 @@ func runGolcInProcess(platform string) {
 		logger.Errorf("❌ Error clearing language selection: %v", err)
 	}
 
+	// The scan is complete without them: the results page builds its own on request.
+	if err := utils.WriteFullScanReports(baseResultsDir); err != nil {
+		logger.Errorf("❌ Error writing the full-scan reports: %v", err)
+	}
+
 	fmt.Printf("\n")
 
 	endTime := time.Now()
@@ -1874,6 +1879,6 @@ func runGolcInProcess(platform string) {
 	organization := platformConfig["Organization"].(string)
 	logger.Infof("✅ Number of %s analyzed in Organization <%s> is %d ", unit, organization, NumberRepos)
 	logger.Infof("✅ The total sum of lines of code in Organization <%s> is : %s Lines of Code\n", organization, totalCodeLinesSum1)
-	logger.Info("✅ Open the results to review them and download the PDF or CSV report")
+	logger.Info("✅ The PDF and CSV of the full scan are in the Results folder. Open the results to review them and leave out what should not count")
 	logger.Infof("✅ Time elapsed : %02d:%02d:%02d\n", hours, minutes, seconds)
 }
