@@ -52,7 +52,6 @@ func ssoTestConfig(server *httptest.Server, repos string) map[string]interface{}
 		"Org":           true,
 		"Repos":         repos,
 		"Branch":        "",
-		"Period":        float64(-1),
 		"Stats":         false,
 		"DefaultBranch": false,
 		"Baseapi":       "",
@@ -169,7 +168,7 @@ func TestFetchSpecificRepositoriesStopsAtSSORefusal(t *testing.T) {
 }
 
 // Before this fix GetRepoGithubList dropped the listing error and returned nil,
-// so the user only saw a generic "No Analysis performed".
+// so the user only saw a generic message.
 func TestGetRepoGithubListReturnsSSORefusal(t *testing.T) {
 	server := newSSOTestServer(t, "orgs/"+testOrgName+"/repos", func(w http.ResponseWriter, r *http.Request) {
 		writeSSORefusal(w)

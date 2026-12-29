@@ -169,13 +169,13 @@ func TestReadFileTotals(t *testing.T) {
 
 func TestNotCountedReposAreSavedWithTheSummary(t *testing.T) {
 	dir := t.TempDir()
-	takeNotCounted() // whatever another test recorded
+	takeDiscoveryRecords() // whatever another test recorded
 	if LoadNotCountedRepos(dir) != nil {
 		t.Error("no file should mean no names")
 	}
 	RecordNotCounted(NotCountedEmpty, "acme", "zeta", time.Time{})
 	RecordNotCounted(NotCountedArchived, "acme", "Alpha", time.Date(2017, 1, 10, 9, 0, 0, 0, time.UTC))
-	PersistScanSummary(dir, NewScanSummary("github", 1, 1, 1, 0, 0))
+	PersistScanSummary(dir, NewScanSummary("github", 1, 1, 1, 0, 0), BranchChoice{})
 
 	want := []NotCountedRepo{
 		{Org: "acme", Repository: "Alpha", Reason: NotCountedArchived, LastPush: "2017-01-10"},
@@ -185,7 +185,7 @@ func TestNotCountedReposAreSavedWithTheSummary(t *testing.T) {
 		t.Errorf("LoadNotCountedRepos() = %+v, want %+v", got, want)
 	}
 	// The next scan starts from nothing.
-	PersistScanSummary(dir, NewScanSummary("github", 1, 0, 0, 0, 0))
+	PersistScanSummary(dir, NewScanSummary("github", 1, 0, 0, 0, 0), BranchChoice{})
 	if got := LoadNotCountedRepos(dir); len(got) != 0 {
 		t.Errorf("a new scan kept %+v", got)
 	}

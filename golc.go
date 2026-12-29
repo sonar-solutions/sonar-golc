@@ -124,7 +124,6 @@ type logWriter struct {
 
 const errorMessageRepo = "❌ Error Analyse Repositories: "
 const errorMessageDi = "\r❌ Error deleting Repository Directory: %v\n"
-const errorMessageAnalyse = "\r❌ No Analysis performed...\n"
 const errorMessageRepos = "Error Get Info Repositories in organization '%s' : '%s'"
 const directoryconf = "/config"
 
@@ -404,8 +403,9 @@ func AnalyseReposList(DestinationResult string, platformConfig map[string]interf
 	}
 
 	// Persist the skipped repositories so the ResultsAll web page and the PDF report
-	// can surface them. DestinationResult is the base Results directory at this point.
-	skippedList := skipped.snapshot()
+	// can surface them, after the ones discovery already saved because their branches could
+	// not be read. DestinationResult is the base Results directory at this point.
+	skippedList := append(utils.LoadSkippedRepos(DestinationResult), skipped.snapshot()...)
 	if err := utils.SaveSkippedRepos(DestinationResult, skippedList); err != nil {
 		logger.Errorf("❌ Error saving skipped repositories: %v", err)
 	}
@@ -492,6 +492,7 @@ var platformConfigDefaults = map[string]interface{}{
 	"Users":             "",
 	"Workspace":         "",
 	"DefaultBranch":     true,
+	"SkipMissingBranch": false,
 	"Multithreading":    true,
 	"Org":               true,
 	"ResultAll":         true,
@@ -502,7 +503,6 @@ var platformConfigDefaults = map[string]interface{}{
 	"Stats":             false,
 	"Factor":            float64(33),
 	"NumberWorkerRepos": float64(10),
-	"Period":            float64(-1),
 	"Workers":           float64(10),
 	"ExcludePaths":      []interface{}{},
 	"ExtExclusion":      []interface{}{},
@@ -784,6 +784,15 @@ var skipped = &skipRecorder{}
 func exitGolc(code int) {
 	utils.CleanupTempClones()
 	os.Exit(code)
+}
+
+// nothingToAnalyzeMessage is the last line logged by a scan that found nothing to analyze,
+// which the web UI shows as the reason it failed.
+func nothingToAnalyzeMessage(resultsDir string) string {
+	if reason := utils.NothingToAnalyzeReason(resultsDir); reason != "" {
+		return "❌ " + reason
+	}
+	return "❌ No repository to analyze was found"
 }
 
 // logGithubListError logs why GitHub repositories could not be listed. An SSO
@@ -1574,7 +1583,7 @@ func runGolcInProcess(platform string) {
 		}
 
 		if len(gitproject) == 0 {
-			logger.Error(errorMessageAnalyse)
+			logger.Error(nothingToAnalyzeMessage(DestinationResult))
 			exitGolc(1)
 
 		} else {
@@ -1590,9 +1599,8 @@ func runGolcInProcess(platform string) {
 
 		startTime = time.Now()
 
-		// GoLC analyses one branch per repository: the default branch, a branch named
-		// explicitly in the configuration, or — when neither applies — the most active
-		// branch. Selection happens inside the platform getter.
+		// GoLC analyses one branch per repository: the default branch or a branch named
+		// in the configuration. Selection happens inside the platform getter.
 		repositories, err := getgithub.GetRepoGithubList(platformConfig, fileexclusionEX, false)
 		if err != nil {
 			logGithubListError(logger, platformConfig["Organization"].(string), err)
@@ -1600,7 +1608,7 @@ func runGolcInProcess(platform string) {
 		}
 
 		if len(repositories) == 0 {
-			logger.Error(errorMessageAnalyse)
+			logger.Error(nothingToAnalyzeMessage(DestinationResult))
 			exitGolc(1)
 		} else {
 			NumberRepos = AnalyseReposListGithub(DestinationResult, platformConfig, repositories)
@@ -1620,7 +1628,7 @@ func runGolcInProcess(platform string) {
 		}
 
 		if len(gitproject) == 0 {
-			logger.Error(errorMessageAnalyse)
+			logger.Error(nothingToAnalyzeMessage(DestinationResult))
 			exitGolc(1)
 
 		} else {
@@ -1642,7 +1650,7 @@ func runGolcInProcess(platform string) {
 		}
 
 		if len(projects) == 0 {
-			logger.Error(errorMessageAnalyse)
+			logger.Error(nothingToAnalyzeMessage(DestinationResult))
 			exitGolc(1)
 
 		} else {
@@ -1664,7 +1672,7 @@ func runGolcInProcess(platform string) {
 			exitGolc(1)
 		}
 		if len(projects1) == 0 {
-			logger.Errorf(errorMessageAnalyse)
+			logger.Error(nothingToAnalyzeMessage(DestinationResult))
 			exitGolc(1)
 
 		} else {

@@ -170,6 +170,7 @@ func WriteGlobalReport(w io.Writer, directory string, selection ReportSelection)
 		Languages:    languages,
 		Info:         ginfo,
 		SkippedRepos: skippedRepos,
+		NotCounted:   LoadNotCountedRepos(directory),
 		ScanSummary:  scanSummary,
 		Deselected:   deselected,
 		RawTotalLOC:  rawTotalLOC,
@@ -624,7 +625,7 @@ func fitToWidth(pdf *gofpdf.Fpdf, s string, w float64) string {
 // When no summary was persisted (older result sets) it renders nothing.
 // deselectedCount is reported as its own column rather than folded into Excluded:
 // Excluded means "filtered out before analysis and never counted", and merging the
-// two would break the Scanned = Analyzed + Archived + Empty + Excluded + Skipped
+// two would break the Scanned = Analyzed + Archived + Empty + Excluded + NoBranch + Skipped
 // invariant that ScanSummary guarantees.
 func renderScanSummarySection(pdf *gofpdf.Fpdf, summary *ScanSummary, skippedCount, deselectedCount int, marginL, contentW float64) {
 	if summary == nil {
@@ -653,6 +654,10 @@ func renderScanSummarySection(pdf *gofpdf.Fpdf, summary *ScanSummary, skippedCou
 
 	labels := []string{"Scanned", "Analyzed", "Archived", "Empty", "Excluded", "Skipped"}
 	values := []int{summary.Scanned, analyzed, summary.Archived, summary.Empty, summary.Excluded, totalSkipped}
+	if summary.NoBranch > 0 {
+		labels = append(labels, "Without the branch")
+		values = append(values, summary.NoBranch)
+	}
 	if deselectedCount > 0 {
 		labels = append(labels, "Deselected")
 		values = append(values, deselectedCount)
@@ -700,7 +705,7 @@ func renderSkippedReposSection(pdf *gofpdf.Fpdf, tr func(string) string, skipped
 		pdf.SetFont("Helvetica", "I", 8)
 		pdf.SetTextColor(110, 110, 120)
 		pdf.SetX(marginL)
-		pdf.CellFormat(contentW, 6, tr("None — all targeted repositories were analyzed."), "", 1, "L", false, 0, "")
+		pdf.CellFormat(contentW, 6, tr("None — no repository failed."), "", 1, "L", false, 0, "")
 		pdf.SetTextColor(0, 0, 0)
 		return
 	}
@@ -743,6 +748,66 @@ func renderSkippedReposSection(pdf *gofpdf.Fpdf, tr func(string) string, skipped
 		pdf.CellFormat(colRepo, 6, fitToWidth(pdf, tr(repo), colRepo), "0", 0, "L", false, 0, "")
 		pdf.CellFormat(colBranch, 6, fitToWidth(pdf, tr(r.Branch), colBranch), "0", 0, "L", false, 0, "")
 		pdf.CellFormat(colReason, 6, fitToWidth(pdf, tr(r.Reason), colReason), "0", 1, "L", false, 0, "")
+	}
+	pdf.SetTextColor(0, 0, 0)
+}
+
+// renderMissingBranchSection lists the repositories without the branch the user named, and
+// what the scan did with each: skipped it, or counted its default branch. It renders nothing
+// when every repository has the branch.
+func renderMissingBranchSection(pdf *gofpdf.Fpdf, tr func(string) string, summary *ScanSummary, notCounted []NotCountedRepo, marginL, contentW float64) {
+	if summary == nil || summary.Branch == "" {
+		return
+	}
+	var rows [][2]string
+	for _, repo := range notCounted {
+		if repo.Reason == NotCountedNoBranch {
+			rows = append(rows, [2]string{RepoRef{Org: repo.Org, Name: repo.Repository}.String(), "Skipped, not in the total"})
+		}
+	}
+	for _, repo := range summary.OtherBranch {
+		rows = append(rows, [2]string{RepoRef{Org: repo.Org, Name: repo.Repository}.String(), "Default branch: " + repo.Branch})
+	}
+	if len(rows) == 0 {
+		return
+	}
+
+	const colNum = 10.0
+	colCounted := (contentW - colNum) * 0.4
+	colRepo := contentW - colNum - colCounted
+
+	pdf.Ln(8)
+	drawHeaders := func() {
+		pdf.SetFillColor(0, 115, 186)
+		pdf.Rect(marginL, pdf.GetY(), contentW, 8, "F")
+		pdf.SetFont("Helvetica", "B", 10)
+		pdf.SetTextColor(255, 255, 255)
+		pdf.SetX(marginL + 2)
+		title := fmt.Sprintf("Repositories Without the Branch %s (%d)", summary.Branch, len(rows))
+		pdf.CellFormat(contentW-2, 8, fitToWidth(pdf, tr(title), contentW-2), "", 1, "L", false, 0, "")
+		pdf.Ln(2)
+		pdf.SetFillColor(220, 230, 242)
+		pdf.SetFont("Helvetica", "B", 8)
+		pdf.SetTextColor(40, 40, 50)
+		pdf.SetX(marginL)
+		pdf.CellFormat(colNum, 6, "#", "0", 0, "C", true, 0, "")
+		pdf.CellFormat(colRepo, 6, "REPOSITORY", "0", 0, "L", true, 0, "")
+		pdf.CellFormat(colCounted, 6, "WHAT WAS COUNTED", "0", 1, "L", true, 0, "")
+		pdf.SetFont("Helvetica", "", 8)
+	}
+	if pdf.GetY() > 250 {
+		pdf.AddPage()
+	}
+	drawHeaders()
+	for i, row := range rows {
+		if pdf.GetY() > 270 {
+			pdf.AddPage()
+			drawHeaders()
+		}
+		pdf.SetX(marginL)
+		pdf.CellFormat(colNum, 6, fmt.Sprintf("%d", i+1), "0", 0, "C", false, 0, "")
+		pdf.CellFormat(colRepo, 6, fitToWidth(pdf, tr(row[0]), colRepo), "0", 0, "L", false, 0, "")
+		pdf.CellFormat(colCounted, 6, fitToWidth(pdf, tr(row[1]), colCounted), "0", 1, "L", false, 0, "")
 	}
 	pdf.SetTextColor(0, 0, 0)
 }
@@ -1090,8 +1155,10 @@ type globalPDFContent struct {
 	Languages    []LanguageData
 	Info         Globalinfo
 	SkippedRepos []SkippedRepo
-	ScanSummary  *ScanSummary
-	Deselected   []DeselectedRepo
+	// NotCounted are the repositories found but not analyzed.
+	NotCounted  []NotCountedRepo
+	ScanSummary *ScanSummary
+	Deselected  []DeselectedRepo
 	// RawTotalLOC is the total across every analyzed repository, shown alongside the
 	// deselected list so a filtered report states what it left out.
 	RawTotalLOC string
@@ -1287,6 +1354,9 @@ func renderGlobalPDF(w io.Writer, content globalPDFContent) error {
 
 	// ── Scan summary section ─────────────────────────────────────────
 	renderScanSummarySection(pdf, summary, len(skippedRepos), len(deselected), marginL, contentW)
+
+	// ── Repositories without the branch the user named ───────────────
+	renderMissingBranchSection(pdf, tr, summary, content.NotCounted, marginL, contentW)
 
 	// ── Skipped repositories section ─────────────────────────────────
 	renderSkippedReposSection(pdf, tr, skippedRepos, marginL, contentW)

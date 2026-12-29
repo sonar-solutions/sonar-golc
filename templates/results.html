@@ -85,6 +85,7 @@
             <div class="n">{{comma (len .Repositories)}}</div>
             {{with .FoundLine}}<div class="muted small">{{.}}</div>{{end}}
             {{if .NotCounted.Total}}<button type="button" class="link small" id="showNotCounted">See the {{comma .NotCounted.Total}} not counted</button>{{end}}
+            {{with .ScanSummary}}{{if .OtherBranch}}<div class="small"><a href="#other-branch">See the {{comma (len .OtherBranch)}} counted on their default branch</a></div>{{end}}{{end}}
             {{if .SkippedRepos}}<div class="small"><a href="#could-not-analyze">See the {{len .SkippedRepos}} that could not be analyzed</a></div>{{end}}
           </div>
           <div class="steps">
@@ -176,6 +177,25 @@
           </div>
         </section>
         {{end}}
+
+        {{with .ScanSummary}}{{if .OtherBranch}}
+        <section class="card" id="other-branch">
+          <header>
+            <h2>Counted on their default branch: {{plural (len .OtherBranch) "repository"}}</h2>
+            <span class="muted small">They don’t have the branch {{.Branch}}</span>
+          </header>
+          <div class="scroll">
+            <table>
+              <thead><tr><th>Repository</th><th>Branch counted</th></tr></thead>
+              <tbody>
+                {{range .OtherBranch}}
+                <tr><td>{{if .Org}}<span class="muted small">{{.Org}} / </span>{{end}}{{.Repository}}</td><td class="muted">{{.Branch}}</td></tr>
+                {{end}}
+              </tbody>
+            </table>
+          </div>
+        </section>
+        {{end}}{{end}}
       </main>
     </div>
 
@@ -189,6 +209,7 @@
         <input type="search" class="find" id="findNotCounted" placeholder="Find a repository" aria-label="Find a repository that is not counted">
         <div class="list">
           {{with .NotCounted.Empty}}<section><h3>Empty <em>{{comma (len .)}}</em></h3>{{template "notCountedList" .}}</section>{{end}}
+          {{with .NotCounted.NoBranch}}<section><h3>Without the branch {{$.ScanSummary.Branch}} <em>{{comma (len .)}}</em></h3>{{template "notCountedList" .}}</section>{{end}}
           {{with .NotCounted.Archived}}<section><h3>Archived <em>{{comma (len .)}}</em></h3>{{template "notCountedList" .}}</section>{{end}}
         </div>
       </div>

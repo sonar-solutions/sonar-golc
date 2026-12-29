@@ -33,7 +33,7 @@ type SummaryStats struct {
 	EmptyRepo         int
 	TotalExclude      int
 	TotalArchiv       int
-	TotalBranches     int
+	Analyzed          int
 }
 
 // RepositoryMap represents a map of repositories to ignore
@@ -49,10 +49,8 @@ type ParamsReposGithub struct {
 	NBRepos       int
 	ExclusionList ExclusionRepos
 	Spin          *spinner.Spinner
-	Branch        string
-	Period        int
+	Choice        utils.BranchChoice
 	Stats         bool
-	DefaultB      bool
 }
 type Repository struct {
 	ID            int    `json:"id"`
@@ -240,14 +238,10 @@ func SaveResult(result AnalysisResult) error {
 	return nil
 }
 
-func GetReposGithub(parms ParamsReposGithub, ctx context.Context, client *github.Client) ([]ProjectBranch, int, int, int, int, int) {
-	var TotalBranches, notAnalyzedCount, emptyRepo, cpt, cptarchiv int
+func GetReposGithub(parms ParamsReposGithub, ctx context.Context, client *github.Client) ([]ProjectBranch, int, int, int) {
+	var notAnalyzedCount, emptyRepo, cptarchiv int
 	var importantBranches []ProjectBranch
-	cpt = 1
 	loggers := utils.SharedLogger()
-
-	spin1 := spinner.New(spinner.CharSets[35], 100*time.Millisecond)
-	spin1.Color("green", "bold")
 
 	message4 := "Repo(s)"
 	loggers.Infof("\t  ✅ The number of %s found is: %d\n", message4, parms.NBRepos)
@@ -272,18 +266,25 @@ func GetReposGithub(parms ParamsReposGithub, ctx context.Context, client *github
 			loggers.Infof("\t   ✅ Skipping repository '%s' — detected as empty", repoName)
 			emptyRepo++
 			utils.RecordNotCounted(utils.NotCountedEmpty, parms.Organization, repoName, repo.GetPushedAt().Time)
-		} else {
-			loggers.Debugf("→ repo %s: analyzing", repoName)
-			largestRepoBranch, repoBranches := analyzeRepoBranches(parms, ctx, client, repo, cpt, spin1)
-			importantBranches = append(importantBranches, ProjectBranch{
-				Org:         parms.Organization,
-				RepoSlug:    repoName,
-				MainBranch:  largestRepoBranch,
-				LargestSize: int64(len(repoBranches)),
-			})
-			TotalBranches += len(repoBranches)
+			continue
 		}
-		cpt++
+
+		loggers.Debugf("→ repo %s: analyzing", repoName)
+		ref := utils.RepoRef{Org: parms.Organization, Name: repoName, LastPush: repo.GetPushedAt().Time}
+		branch, err := parms.Choice.Pick(ref, repoBranches(ctx, client, parms.Organization, repo))
+		if errors.Is(err, utils.ErrNoBranches) {
+			emptyRepo++
+		}
+		if err != nil {
+			continue
+		}
+		importantBranches = append(importantBranches, ProjectBranch{
+			Org:         parms.Organization,
+			RepoSlug:    repoName,
+			MainBranch:  branch,
+			LargestSize: int64(repo.GetSize()),
+		})
+		loggers.Infof("\r\t\t\t\t✅ %d Repo: %s - Branch: %s ", len(importantBranches), repoName, branch)
 	}
 
 	result := AnalysisResult{
@@ -295,88 +296,72 @@ func GetReposGithub(parms ParamsReposGithub, ctx context.Context, client *github
 		os.Exit(1)
 	}
 
-	return importantBranches, emptyRepo, parms.NBRepos, TotalBranches, notAnalyzedCount, cptarchiv
+	return importantBranches, emptyRepo, notAnalyzedCount, cptarchiv
 }
 
-func analyzeRepoBranches(parms ParamsReposGithub, ctx context.Context, client *github.Client, repo *github.Repository, cpt int, spin1 *spinner.Spinner) (string, []*github.Branch) {
-	var branches []*github.Branch
-	loggers := utils.SharedLogger()
-
-	opt := &github.BranchListOptions{
-		ListOptions: github.ListOptions{PerPage: 100},
-	}
-
-	messageB := fmt.Sprintf("\t   Analysis top branch(es) in repository <%s> ...", *repo.Name)
-	spin1.Prefix = messageB
-	spin1.Start()
-
-	var largestRepoBranch string
-	var err error
-	var nbrbranche int
-
-	if parms.DefaultB {
-		// If DefaultBranch is true, retrieve the default branch of the repository
-		branch, _, _ := client.Repositories.GetBranch(ctx, parms.Organization, *repo.Name, *repo.DefaultBranch, 0)
-		branches = append(branches, branch)
-		largestRepoBranch = *repo.DefaultBranch
-		nbrbranche = 1
-
-	} else if len(parms.Branch) != 0 {
-		// If branch name is provided in params, try to get information about the specified branch
-		branch, _, err := client.Repositories.GetBranch(ctx, parms.Organization, *repo.Name, parms.Branch, 0)
-		if err == nil {
-			// If branch exists, use it
-			largestRepoBranch = parms.Branch
-			branches = append(branches, branch)
-			nbrbranche = len(branches)
-		} else {
-			// If branch does not exist, use default branch
-			branches, err = getAllBranches(ctx, client, *repo.Name, parms.Organization, opt)
-			if err != nil {
-				//fmt.Printf("❌ Error when retrieving branches for repo %v: %v\n", *repo.Name, err)
-				loggers.Errorf("❌ Error when retrieving branches for repo %v: %v\n", *repo.Name, err)
-				spin1.Stop()
-				return "", nil
+// repoBranches looks up the branches of one repository.
+func repoBranches(ctx context.Context, client *github.Client, owner string, repo *github.Repository) utils.BranchSource {
+	return utils.BranchFuncs{
+		// GitHub always names an existing branch, and the listing already told which.
+		Default: func() (string, error) { return repo.GetDefaultBranch(), nil },
+		Has: func(name string) (bool, error) {
+			return branchExists(ctx, client, owner, repo.GetName(), name)
+		},
+		List: func() ([]string, error) {
+			branches, err := getAllBranches(ctx, client, repo.GetName(), owner, &github.BranchListOptions{
+				ListOptions: github.ListOptions{PerPage: 100},
+			})
+			names := make([]string, 0, len(branches))
+			for _, branch := range branches {
+				names = append(names, branch.GetName())
 			}
-			largestRepoBranch = *repo.DefaultBranch
-			nbrbranche = len(branches)
-		}
-	} else {
-		// If DefaultBranch is false and branch name is not provided, get all branches
-		branches, err = getAllBranches(ctx, client, *repo.Name, parms.Organization, opt)
-		if err != nil {
-			loggers.Errorf("❌ Error when retrieving branches for repo %v: %v\n", *repo.Name, err)
-			spin1.Stop()
-			return "", nil
-		}
-		largestRepoBranch = *repo.DefaultBranch
-		nbrbranche = len(branches)
+			return names, err
+		},
 	}
+}
 
-	spin1.Stop()
+// branchExists asks for the git reference and not for the branch: GitHub answers a request
+// for a renamed branch with the new one, which is not the branch the user named.
+func branchExists(ctx context.Context, client *github.Client, owner, repo, name string) (bool, error) {
+	var resp *github.Response
+	err := retrySecondaryRateLimit(func() error {
+		var err error
+		_, resp, err = client.Git.GetRef(ctx, owner, repo, "heads/"+name)
+		return err
+	})
+	if err != nil && resp != nil && resp.StatusCode == http.StatusNotFound {
+		return false, nil
+	}
+	return err == nil, err
+}
 
-	loggers.Infof("\r\t\t\t\t✅ %d Repo: %s - Targeted branches: %d - largest Branch: %s ", cpt, *repo.Name, nbrbranche, largestRepoBranch)
-
-	return largestRepoBranch, branches
+// retrySecondaryRateLimit repeats a call that GitHub's secondary rate limit refused.
+// Primary rate limits are waited out transparently by the client (see withRateLimitSleep).
+func retrySecondaryRateLimit(call func() error) error {
+	for retries := 0; ; retries++ {
+		err := call()
+		wait, limited := secondaryRateLimitPause(err)
+		if !limited || retries >= maxSecondaryRateLimitRetries {
+			return err
+		}
+		fmt.Println(MessageApiRate)
+		time.Sleep(wait)
+	}
 }
 
 func getAllBranches(ctx context.Context, client *github.Client, repoName, organization string, opt *github.BranchListOptions) ([]*github.Branch, error) {
 	var branches []*github.Branch
-	secondaryRetries := 0
 	for {
-		branchPage, resp, err := client.Repositories.ListBranches(ctx, organization, repoName, opt)
+		var branchPage []*github.Branch
+		var resp *github.Response
+		err := retrySecondaryRateLimit(func() error {
+			var err error
+			branchPage, resp, err = client.Repositories.ListBranches(ctx, organization, repoName, opt)
+			return err
+		})
 		if err != nil {
-			// Primary rate limits are waited out transparently by the client
-			// (see withRateLimitSleep); only secondary limits surface here.
-			if wait, ok := secondaryRateLimitPause(err); ok && secondaryRetries < maxSecondaryRateLimitRetries {
-				fmt.Println(MessageApiRate)
-				secondaryRetries++
-				time.Sleep(wait)
-				continue
-			}
 			return nil, err
 		}
-		secondaryRetries = 0
 		branches = append(branches, branchPage...)
 		if resp.NextPage == 0 {
 			break
@@ -547,12 +532,12 @@ func GetRepoGithubListAllBranches(platformConfig map[string]interface{}, exclusi
 		EmptyRepo:         stats.EmptyRepo,
 		TotalExclude:      stats.TotalExclude,
 		TotalArchiv:       stats.TotalArchiv,
-		TotalBranches:     stats.TotalBranches,
+		Analyzed:          stats.NbRepos,
 	}
 
 	// In all-branches mode NbRepos is incremented once per analyzed repo, so it is
 	// already the analyzed count (empty/archived/excluded are tracked separately).
-	saveGithubScanSummary(stats.NbRepos, stats.TotalArchiv, stats.EmptyRepo, stats.TotalExclude)
+	saveGithubScanSummary(stats.NbRepos, stats.TotalArchiv, stats.EmptyRepo, stats.TotalExclude, utils.BranchChoice{})
 
 	loggers.Infof("✅ Analysis completed:")
 	loggers.Infof("   - Repositories analyzed: %d", stats.NbRepos)
@@ -568,7 +553,7 @@ func GetRepoGithubListAllBranches(platformConfig map[string]interface{}, exclusi
 func GetRepoGithubList(platformConfig map[string]interface{}, exclusionfile string, fast bool) ([]ProjectBranch, error) {
 	//var largestRepoSize int64
 	var totalSize int64
-	var totalExclude, totalArchiv, emptyRepo, TotalBranches, nbRepos int
+	var totalExclude, totalArchiv, emptyRepo int
 	var largestRepoBranch, largesRepo string
 	var importantBranches []ProjectBranch
 	var repositories []*github.Repository
@@ -636,7 +621,7 @@ func GetRepoGithubList(platformConfig map[string]interface{}, exclusionfile stri
 	params := getCommonParams(platformConfig, repositories, exclusionList, spin)
 	sortRepositoriesByUpdatedAt(repositories)
 
-	importantBranches, emptyRepo, nbRepos, TotalBranches, totalExclude, totalArchiv = GetReposGithub(params, ctx, client)
+	importantBranches, emptyRepo, totalExclude, totalArchiv = GetReposGithub(params, ctx, client)
 
 	largestRepoBranch, largesRepo = findLargestRepository(importantBranches, &totalSize)
 
@@ -648,16 +633,14 @@ func GetRepoGithubList(platformConfig map[string]interface{}, exclusionfile stri
 	stats := SummaryStats{
 		LargestRepo:       largesRepo,
 		LargestRepoBranch: largestRepoBranch,
-		NbRepos:           nbRepos,
+		NbRepos:           len(repositories),
 		EmptyRepo:         emptyRepo,
 		TotalExclude:      totalExclude,
 		TotalArchiv:       totalArchiv,
-		TotalBranches:     TotalBranches,
+		Analyzed:          len(importantBranches),
 	}
 
-	// Here NbRepos is the total discovered, so the analyzed count is the remainder
-	// after removing empty/excluded/archived (matches the printed summary line).
-	saveGithubScanSummary(nbRepos-emptyRepo-totalExclude-totalArchiv, totalArchiv, emptyRepo, totalExclude)
+	saveGithubScanSummary(len(importantBranches), totalArchiv, emptyRepo, totalExclude, params.Choice)
 
 	printSummary(config, stats)
 
@@ -833,10 +816,8 @@ func getCommonParams(platformConfig map[string]interface{}, repositories []*gith
 		NBRepos:       len(repositories),
 		ExclusionList: exclusionList,
 		Spin:          spin,
-		Branch:        platformConfig["Branch"].(string),
-		Period:        int(platformConfig["Period"].(float64)),
+		Choice:        utils.BranchChoiceFromConfig(platformConfig),
 		Stats:         platformConfig["Stats"].(bool),
-		DefaultB:      platformConfig["DefaultBranch"].(bool),
 	}
 }
 
@@ -859,8 +840,8 @@ func findLargestRepository(importantBranches []ProjectBranch, totalSize *int64) 
 // saveGithubScanSummary persists the per-run repository breakdown for the
 // ResultsAll page and the global PDF report. Analyzed is the number of repos that
 // will actually be analyzed; Scanned is derived from the sum of all categories.
-func saveGithubScanSummary(analyzed, archived, empty, excluded int) {
-	utils.PersistScanSummary("Results", utils.NewScanSummary("github", analyzed, archived, empty, excluded, 0))
+func saveGithubScanSummary(analyzed, archived, empty, excluded int, choice utils.BranchChoice) {
+	utils.PersistScanSummary("Results", utils.NewScanSummary("github", analyzed, archived, empty, excluded, 0), choice)
 }
 
 func printSummary(config PlatformConfig, stats SummaryStats) {
@@ -868,8 +849,7 @@ func printSummary(config PlatformConfig, stats SummaryStats) {
 
 	fmt.Printf("\n")
 	loggers.Infof("✅ The largest Repository is <%s> in the organization <%s> with the branch <%s> ", stats.LargestRepo, config.Organization, stats.LargestRepoBranch)
-	loggers.Infof("✅ Total Repositories that will be analyzed: %d - Find empty : %d - Excluded : %d - Archived : %d", stats.NbRepos-stats.EmptyRepo-stats.TotalExclude-stats.TotalArchiv, stats.EmptyRepo, stats.TotalExclude, stats.TotalArchiv)
-	loggers.Infof("✅ Total Branches that will be analyzed: %d\n", stats.TotalBranches)
+	loggers.Infof("✅ Total Repositories that will be analyzed: %d - Find empty : %d - Excluded : %d - Archived : %d", stats.Analyzed, stats.EmptyRepo, stats.TotalExclude, stats.TotalArchiv)
 }
 
 // func FastAnalys(url, baseapi, apiver, accessToken, organization, exlusionfile, repos, branchmain string, period int) error {
@@ -941,8 +921,7 @@ func FastAnalys(platformConfig map[string]interface{}, exlusionfile string) erro
 			NBRepos:       len(repositories),
 			ExclusionList: exclusionList,
 			Spin:          spin,
-			Branch:        platformConfig["Branch"].(string),
-			Period:        int(platformConfig["Period"].(float64)),
+			Choice:        utils.BranchChoiceFromConfig(platformConfig),
 			Stats:         platformConfig["Stats"].(bool),
 		}
 
@@ -973,8 +952,7 @@ func FastAnalys(platformConfig map[string]interface{}, exlusionfile string) erro
 			NBRepos:       len(reposSlice),
 			ExclusionList: exclusionList,
 			Spin:          spin,
-			Branch:        platformConfig["Branch"].(string),
-			Period:        int(platformConfig["Period"].(float64)),
+			Choice:        utils.BranchChoiceFromConfig(platformConfig),
 			Stats:         platformConfig["Stats"].(bool),
 		}
 		nbRepos, emptyRepo, totalExclude, totalArchiv, err = GetGithubLanguages(parms, ctx, client, int(platformConfig["Factor"].(float64)))
