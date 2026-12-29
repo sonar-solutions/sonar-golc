@@ -41,6 +41,8 @@ type OrganizationData struct {
 	LinesOfCodeLargestRepo string `json:"LinesOfCodeLargestRepo"`
 	DevOpsPlatform         string `json:"DevOpsPlatform"`
 	NumberRepos            int    `json:"NumberRepos"`
+	// ScanDate is the day the scan started, which the reports are named after.
+	ScanDate string `json:"ScanDate"`
 	// ExcludedLanguages records the languages TotalLinesOfCode leaves out, so a reader
 	// can tell a total counted under the current defaults from one written by an earlier
 	// version with different ones.
@@ -1889,6 +1891,7 @@ func runGolcInProcess(platform string) {
 		LinesOfCodeLargestRepo: maxTotalCodeLines1,
 		DevOpsPlatform:         platformConfig["DevOps"].(string),
 		NumberRepos:            NumberRepos,
+		ScanDate:               startTime.Format(time.DateOnly),
 		ExcludedLanguages:      utils.DefaultLanguageExclusion().Languages(),
 	}
 

@@ -173,12 +173,15 @@
         try {
           const res = await fetchOK(link.href);
           // The server names the file after what it covers, so a report that leaves something
-          // out is never saved as the full scan.
-          const name = /filename="?([^"]+)"?/.exec(res.headers.get('Content-Disposition') || '');
+          // out is never saved as the full scan. A name with accents arrives percent-encoded.
+          const disposition = res.headers.get('Content-Disposition') || '';
+          const encoded = /filename\*=utf-8''([^;]+)/i.exec(disposition);
+          const plain = /filename="?([^";]+)"?/.exec(disposition);
+          const name = encoded ? decodeURIComponent(encoded[1]) : plain?.[1];
           const url = URL.createObjectURL(await res.blob());
           const a = document.createElement('a');
           a.href = url;
-          a.download = name ? name[1] : link.pathname.split('/').pop();
+          a.download = name || link.pathname.split('/').pop();
           document.body.appendChild(a);
           a.click();
           a.remove();

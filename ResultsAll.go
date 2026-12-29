@@ -13,6 +13,7 @@ import (
 	"html/template"
 	"io"
 	"io/fs"
+	"mime"
 	"net"
 	"net/http"
 	"net/url"
@@ -301,20 +302,7 @@ func (p PageData) LargestCodeLines() int {
 
 // PlatformLabel names where the repositories came from.
 func (p PageData) PlatformLabel() string {
-	switch p.GlobalReport.DevOpsPlatform {
-	case "github":
-		return "GitHub"
-	case "gitlab":
-		return "GitLab"
-	case "bitbucket":
-		return "Bitbucket Cloud"
-	case "bitbucket_dc":
-		return "Bitbucket Data Center"
-	case "azure":
-		return "Azure DevOps"
-	default:
-		return ""
-	}
+	return utils.PlatformLabel(p.GlobalReport.DevOpsPlatform)
 }
 
 // NamesOwner reports whether the table says which project, group or organization each
@@ -2020,7 +2008,7 @@ func selectionActive(deselected []utils.DeselectedRepo, excluded utils.LanguageE
 // report is a file the dashboard offers for download.
 type report struct {
 	contentType string
-	filename    string // with a %s for what it covers: utils.FullScan or utils.Selection
+	filename    string // the pattern utils.ReportFileName fills in
 	write       func(w io.Writer, resultsDir string, selection utils.ReportSelection) error
 }
 
@@ -2035,8 +2023,8 @@ var reports = map[string]report{
 // The full scan's own reports are in the results folder, written by the scan.
 //
 // The file is named after what it covers, because it gets detached from the dashboard and
-// emailed: two files called GlobalReport.pdf that disagree about the total would be
-// genuinely dangerous.
+// emailed: two files with the same name that disagree about the total would be genuinely
+// dangerous.
 func handleReport(w http.ResponseWriter, r *http.Request) {
 	requested, ok := reports[strings.TrimPrefix(r.URL.Path, "/reports/")]
 	if !ok {
@@ -2053,7 +2041,9 @@ func handleReport(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.Header().Set(contentTypeHeader, requested.contentType)
-	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", fmt.Sprintf(requested.filename, scope)))
+	name := utils.ReportFileName(requested.filename, resultsBaseDir, scope)
+	// Encodes a name with letters outside ASCII, which a plain header cannot carry.
+	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name}))
 	_, _ = file.WriteTo(w)
 }
 

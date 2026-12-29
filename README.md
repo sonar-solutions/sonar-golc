@@ -291,11 +291,14 @@ Archived and empty repositories are not counted. **See the N not counted** lists
 If GoLC cannot list a project or group, or cannot read a repository, the scan continues with
 the rest. The dashboard and the PDF then name what is missing from the total, with the reason.
 
-The scan also saves both for the full scan in the `Results/` folder next to the binary, as
-`GlobalReport_full-scan.pdf` and `RepositorySummary_full-scan.csv`. Nothing you leave out on
-the dashboard changes those two. The JSON files beside them are what the dashboard reads:
-`GlobalReport.json` for the totals, `byfile-report/` for each repository's files and
-`bylanguage-report/` for its languages.
+Both files are named after the organization and the day of the scan, for example
+`GoLC_my-org_2026-12-29_full-scan.pdf` and `GoLC_my-org_2026-12-29_full-scan_repositories.csv`.
+A scan without an organization is named after the platform.
+
+The scan also saves both for the full scan in the `Results/` folder next to the binary.
+Nothing you leave out on the dashboard changes those two. The JSON files beside them are what
+the dashboard reads: `GlobalReport.json` for the totals, `byfile-report/` for each
+repository's files and `bylanguage-report/` for its languages.
 
 ### Pull requests
 
@@ -334,10 +337,11 @@ languages, the pull requests, each repository's share, the PDF and the CSV all f
 
 **Reset to full scan** counts everything again.
 
-The downloads are named after what they cover, `full-scan` or `selection`. The PDF of a
-selection states everything that was left out, so it can be handed to a customer without
-misleading them. The CSV lists the repositories you unticked below its totals, marked
-`DESELECTED`, and shows only counted languages.
+While anything is left out, the names of the downloads say `selection` instead of
+`full-scan`, for example `GoLC_my-org_2026-12-29_selection.pdf`. The PDF of a selection
+states everything that was left out, so it can be handed to a customer without misleading
+them. The CSV lists the repositories you unticked below its totals, marked `DESELECTED`, and
+shows only counted languages.
 
 > A new analysis run clears the selection. To limit a scan *before* it runs, use
 > **Repositories** or **Project key** under [Optional settings](#optional-settings).

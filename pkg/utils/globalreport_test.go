@@ -270,18 +270,18 @@ func TestWriteFullScanReports(t *testing.T) {
 	if err := WriteFullScanReports(base); err == nil {
 		t.Error("a missing GlobalReport.json should be reported")
 	}
-	if _, err := os.Stat(filepath.Join(base, "GlobalReport_full-scan.pdf")); !os.IsNotExist(err) {
-		t.Errorf("a failed report should leave no file behind (err=%v)", err)
+	if pdfs, _ := filepath.Glob(filepath.Join(base, "*.pdf")); len(pdfs) != 0 {
+		t.Errorf("a failed report should leave no file behind, got %v", pdfs)
 	}
 
-	info, _ := json.Marshal(Globalinfo{Organization: "acme", TotalLinesOfCode: "100", NumberRepos: 1})
+	info, _ := json.Marshal(Globalinfo{Organization: "acme", TotalLinesOfCode: "100", NumberRepos: 1, ScanDate: "2026-12-29"})
 	if err := os.WriteFile(filepath.Join(base, "GlobalReport.json"), info, 0644); err != nil {
 		t.Fatal(err)
 	}
 	if err := WriteFullScanReports(base); err != nil {
 		t.Fatalf("WriteFullScanReports: %v", err)
 	}
-	for name, start := range map[string]string{"GlobalReport_full-scan.pdf": "%PDF-", "RepositorySummary_full-scan.csv": "#,Organization,"} {
+	for name, start := range map[string]string{"GoLC_acme_2026-12-29_full-scan.pdf": "%PDF-", "GoLC_acme_2026-12-29_full-scan_repositories.csv": "#,Organization,"} {
 		content, err := os.ReadFile(filepath.Join(base, name))
 		if err != nil || !strings.HasPrefix(string(content), start) {
 			t.Errorf("%s starts with %.20q, %v; want %q", name, content, err, start)
@@ -302,7 +302,7 @@ func TestFullScanReportsLeaveTheDefaultLanguagesOut(t *testing.T) {
 	if err := WriteFullScanReports(base); err != nil {
 		t.Fatal(err)
 	}
-	content, err := os.ReadFile(filepath.Join(base, "RepositorySummary_full-scan.csv"))
+	content, err := os.ReadFile(filepath.Join(base, ReportFileName(RepositoryCSVFile, base, FullScan)))
 	if err != nil {
 		t.Fatal(err)
 	}
