@@ -127,7 +127,7 @@ func TestProgressSaysWhenOnlyPullRequestsAreLeft(t *testing.T) {
 
 func TestEveryPlatformCountsPullRequestsByDefault(t *testing.T) {
 	for name, defaults := range platformDefaults {
-		if on := defaults["CountPullRequests"] == true; on != (name != "File") {
+		if (defaults["CountPullRequests"] == true) != (name != "File") {
 			t.Errorf("%s: CountPullRequests = %v", name, defaults["CountPullRequests"])
 		}
 	}
