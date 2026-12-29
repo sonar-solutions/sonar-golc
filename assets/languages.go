@@ -13,7 +13,8 @@ import "github.com/SonarSource-Demos/sonar-golc/pkg/goloc/language"
 // language, but which needs comment syntax of its own, names that language in ReportAs.
 
 // pythonMultiLineComments is shared by Python and IPython Notebooks, whose code cells are
-// Python.
+// Python. It documents the docstring syntax; what is counted is decided by
+// scanner.countPython, since only a parser can tell a docstring from any other string.
 var pythonMultiLineComments = [][]string{{`"""`, `"""`}, {"'''", "'''"}}
 
 var Languages = language.Languages{
@@ -129,6 +130,7 @@ var Languages = language.Languages{
 		MultiLineComments: pythonMultiLineComments,
 		Extensions:        []string{".ipynb"},
 		JupyterNotebook:   true,
+		PythonSyntax:      true,
 	},
 	"JCL": {
 		LineComments:      []string{"//*"},
@@ -168,10 +170,12 @@ var Languages = language.Languages{
 		Extensions:        []string{".less"},
 		ReportAs:          "CSS",
 	},
+	// sonar.kotlin.file.suffixes also lists .kts, but SonarQube reports no lines of code for
+	// Kotlin scripts - build.gradle.kts or any other - so they are deliberately left out.
 	"Kotlin": {
 		LineComments:      []string{"//"},
 		MultiLineComments: [][]string{{"/*", "*/"}},
-		Extensions:        []string{".kt", ".kts"},
+		Extensions:        []string{".kt"},
 	},
 	"Objective-C": {
 		LineComments:      []string{"//"},
@@ -215,6 +219,7 @@ var Languages = language.Languages{
 		LineComments:      []string{"#"},
 		MultiLineComments: pythonMultiLineComments,
 		Extensions:        []string{".py"},
+		PythonSyntax:      true,
 	},
 	"RPG": {
 		LineComments:      []string{"*"},

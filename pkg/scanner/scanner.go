@@ -101,7 +101,7 @@ func progressWriter(out *os.File) io.Writer {
 	return out
 }
 
-func (sc *Scanner) createProgressbar(max int) *progressbar.ProgressBar {
+func (sc *Scanner) createProgressbar(total int) *progressbar.ProgressBar {
 	options := []progressbar.Option{
 		progressbar.OptionSetDescription("Scanning files..."),
 		progressbar.OptionSetWriter(progressWriter(os.Stdout)),
@@ -120,7 +120,7 @@ func (sc *Scanner) createProgressbar(max int) *progressbar.ProgressBar {
 		}),
 	)
 
-	return progressbar.NewOptions(max, options...)
+	return progressbar.NewOptions(total, options...)
 }
 
 // Old Function using bufio.Scanner Now use bufio.Reader which does not limit the line size.
@@ -182,10 +182,6 @@ func (sc *Scanner) createProgressbar(max int) *progressbar.ProgressBar {
 }*/
 
 func (sc *Scanner) scanFile(file analyzer.FileMetadata) (scanResult, error) {
-	if sc.SupportedLanguages[file.Language].JupyterNotebook {
-		return sc.scanNotebook(file)
-	}
-
 	result := scanResult{Metadata: file}
 
 	f, err := os.Open(file.FilePath)
@@ -194,13 +190,38 @@ func (sc *Scanner) scanFile(file analyzer.FileMetadata) (scanResult, error) {
 	}
 	defer f.Close()
 
-	if err := sc.countLines(file, f, &result); err != nil {
+	text, err := decodeText(f)
+	if err != nil {
+		return result, err
+	}
+	if err := sc.countText(text, &result); err != nil {
 		return result, err
 	}
 
 	result.Lines = result.CodeLines + result.BlankLines + result.Comments
 
 	return result, nil
+}
+
+// countText adds the lines of a decoded file to result. Most languages are counted line by
+// line as they are read; Python and notebooks have to be read whole first.
+func (sc *Scanner) countText(text io.Reader, result *scanResult) error {
+	info := sc.SupportedLanguages[result.Metadata.Language]
+	if !info.JupyterNotebook && !info.PythonSyntax {
+		return sc.countLines(result.Metadata, text, result)
+	}
+
+	data, err := io.ReadAll(text)
+	if err != nil {
+		return err
+	}
+	if info.JupyterNotebook {
+		countNotebook(data, result)
+	} else {
+		countPython(string(data), true, result)
+	}
+
+	return nil
 }
 
 // countLines classifies every line read from r as code, comment or blank and adds the
@@ -210,7 +231,6 @@ func (sc *Scanner) countLines(file analyzer.FileMetadata, r io.Reader, result *s
 	var closeBlockCommentToken string
 
 	reader := bufio.NewReader(r)
-	firstLine := true
 	for {
 		line, err := reader.ReadString('\n')
 		if err != nil && err != io.EOF {
@@ -224,17 +244,6 @@ func (sc *Scanner) countLines(file analyzer.FileMetadata, r io.Reader, result *s
 		lastLine := err == io.EOF
 		if lastLine && line == "" {
 			break
-		}
-
-		// A UTF-8 BOM is not Unicode whitespace, so TrimSpace leaves it in place and every
-		// prefix test below misses: a file opening with a BOM and then a block comment had
-		// its whole licence header counted as code. Visual Studio writes a BOM by default,
-		// so this hit 92% of the C# files in a real .NET repository and inflated its count
-		// by 50%. Strip it only on the first line - U+FEFF anywhere else is a zero-width
-		// no-break space, which is content.
-		if firstLine {
-			line = strings.TrimPrefix(line, "\ufeff")
-			firstLine = false
 		}
 
 		line = strings.TrimSpace(line)

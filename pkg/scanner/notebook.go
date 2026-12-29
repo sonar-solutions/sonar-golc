@@ -2,10 +2,8 @@ package scanner
 
 import (
 	"encoding/json"
-	"os"
 	"strings"
 
-	"github.com/SonarSource-Demos/sonar-golc/pkg/analyzer"
 	"github.com/SonarSource-Demos/sonar-golc/pkg/utils"
 )
 
@@ -41,34 +39,23 @@ type notebookCell struct {
 	Source json.RawMessage `json:"source"`
 }
 
-// scanNotebook counts the code cells of a notebook. A notebook that is not valid JSON is
+// countNotebook counts the code cells of a notebook. A notebook that is not valid JSON is
 // reported with no lines rather than skipped: SonarQube still lists such a file, it just
 // finds no code in it.
-func (sc *Scanner) scanNotebook(file analyzer.FileMetadata) (scanResult, error) {
-	result := scanResult{Metadata: file}
-
-	data, err := os.ReadFile(file.FilePath)
-	if err != nil {
-		return result, err
-	}
-
+func countNotebook(data []byte, result *scanResult) {
 	cells, err := notebookCodeCells(data)
 	if err != nil {
-		utils.SharedLogger().Warnf("⚠️  Could not parse notebook %s, counting no lines for it: %v", file.FilePath, err)
-		return result, nil
+		utils.SharedLogger().Warnf("⚠️  Could not parse notebook %s, counting no lines for it: %v", result.Metadata.FilePath, err)
+
+		return
 	}
 
-	// Each cell is counted on its own so that an unclosed block comment in one cell cannot
-	// swallow the cells after it.
+	// Each cell is counted on its own so that an unclosed string in one cell cannot swallow
+	// the cells after it. A string at the top of a cell is code, even in the first cell:
+	// SonarQube finds docstrings in a notebook's functions and classes only.
 	for _, cell := range cells {
-		if err := sc.countLines(file, strings.NewReader(cell), &result); err != nil {
-			return result, err
-		}
+		countPython(cell, false, result)
 	}
-
-	result.Lines = result.CodeLines + result.BlankLines + result.Comments
-
-	return result, nil
 }
 
 // notebookCodeCells returns the source of every code cell of a Python notebook, or none
