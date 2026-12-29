@@ -225,7 +225,7 @@
             <section id="pullRequestsSection">
               <h3>Pull requests</h3>
               <label class="check"><input type="checkbox" id="countPullRequests"> Count the pull requests of each repository</label>
-              <small>The ones opened in the last 12 full months, without those opened by bots</small>
+              <small>The ones opened in the last 12 full months, without those opened by bots. This can make a scan up to 5 minutes longer.</small>
             </section>
             <section id="speedSection">
               <h3>Speed and disk space</h3>
@@ -348,7 +348,10 @@
       /* ── Platforms and their fields ── */
 
       const ORGANIZATION = {id:'Organization', label:'Organization', placeholder:'your-org'};
-      const token = (info, label = 'Access token') => ({id:'AccessToken', label, secret:true, info});
+      const token = (info, label = 'Access token', hint = '') => ({id:'AccessToken', label, secret:true, info, hint});
+      // Tokens made before GoLC counted pull requests may lack what that takes.
+      const forPullRequests = needs => 'To count pull requests, ' + needs + '. Without it, only the lines are counted.';
+      const FINE_GRAINED = forPullRequests('a fine-grained token also needs Pull requests: Read');
 
       const platforms = {
         Github: {
@@ -356,7 +359,7 @@
           fields:[
             {id:'Users', label:'Username', placeholder:'your-github-login'},
             token([['Classic token', 'Scope: `repo`. If the organization uses SAML SSO, authorize the token with Configure SSO.'],
-                   ['Fine-grained token', 'Contents: Read, Metadata: Read and Pull requests: Read, with the organization as resource owner.']]),
+                   ['Fine-grained token', 'Contents: Read, Metadata: Read and Pull requests: Read, with the organization as resource owner.']], 'Access token', FINE_GRAINED),
             ORGANIZATION,
           ],
         },
@@ -364,7 +367,7 @@
           name:'GitHub Enterprise', where:'Your own server or GHE.com', icon:'github', names:'Names',
           fields:[
             {id:'Users', label:'Username', placeholder:'your-login'},
-            token([['Classic token', 'Scope: `repo`'], ['Fine-grained token', 'Contents: Read, Metadata: Read and Pull requests: Read']]),
+            token([['Classic token', 'Scope: `repo`'], ['Fine-grained token', 'Contents: Read, Metadata: Read and Pull requests: Read']], 'Access token', FINE_GRAINED),
             ORGANIZATION,
             {id:'Url', label:'Server URL', placeholder:'https://github.yourcompany.com/',
              info:[['Your own server', '`github.mycompany.com`'], ['GHE.com with data residency', '`api.mycompany.ghe.com`']]},
@@ -383,7 +386,8 @@
           name:'Bitbucket Cloud', where:'Cloud', icon:'bitbucket', names:'Slugs', project:true,
           fields:[
             {id:'Users', label:'Email address', placeholder:'you@example.com'},
-            token([['API token scopes', '`read:repository:bitbucket`, `read:project:bitbucket` and `read:pullrequest:bitbucket`']], 'API token'),
+            token([['API token scopes', '`read:repository:bitbucket`, `read:project:bitbucket` and `read:pullrequest:bitbucket`']], 'API token',
+              forPullRequests('the token also needs `read:pullrequest:bitbucket`')),
             {id:'Workspace', label:'Workspace', placeholder:'my-workspace', hint:'The slug from its URL'},
           ],
         },
@@ -490,7 +494,7 @@
         return el('div', {className:'field'},
           el('div', {className:'label'}, el('label', {htmlFor:box.id}, label), content.length ? tip(label, content) : null),
           box,
-          hint ? el('small', null, hint) : null);
+          hint ? el('small', null, ...withCode(hint)) : null);
       }
 
       const value = id => byId('f-' + id)?.value.trim() ?? '';

@@ -85,7 +85,7 @@ func TestCountPullRequestsListsTheWholeGroup(t *testing.T) {
 		}
 		io.WriteString(w, mergeRequestPage("",
 			mergeRequestNode("2025-12-05", "null", "acme/web"),
-			mergeRequestNode("2025-12-04", `{"username":"project_12_bot_ab","bot":false}`, "acme/web"),
+			mergeRequestNode("2025-12-04", `{"username":"project_12_bot_ab","bot":true}`, "acme/web"),
 			mergeRequestNode("2025-12-03", person, "acme/archived")))
 	})
 	if err != nil || calls.Load() != 2 {

@@ -23,7 +23,7 @@ func (b ProjectBranch) Key() string {
 
 // The users GitLab creates for project and group access tokens, for servers that do not
 // say which users are bots.
-var tokenUser = regexp.MustCompile(`^(project|group)_\d+_bot`)
+var tokenUser = regexp.MustCompile(`^(project|group)_\d+_bot(\d*|_\w+)$`)
 
 // owner is where merge requests are listed: a whole group, or a single project.
 type owner struct {
@@ -218,7 +218,7 @@ func (c *mergeRequestCounter) add(tally *pullrequests.Tally, from owner, list []
 			continue
 		}
 		pr := pullrequests.PullRequest{Created: mr.CreatedAt}
-		if mr.Author != nil && (mr.Author.Bot || tokenUser.MatchString(mr.Author.Username)) {
+		if mr.Author != nil && (mr.Author.Bot || (c.noBots.Load() && tokenUser.MatchString(mr.Author.Username))) {
 			pr.Bot = mr.Author.Username
 		}
 		tally.Add(c.keys[from][strings.ToLower(mr.Project.FullPath)], pr)

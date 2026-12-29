@@ -192,6 +192,7 @@ func TestClientTellsRefusalsApart(t *testing.T) {
 		{"one private repository", nil, `403 {"errors":[{"message":"You are not permitted"}]}`, false, "You are not permitted"},
 		{"missing repository", nil, `404 <html>`, false, "not found"},
 		{"other refusal", nil, `400 {}`, false, "refused the request (HTTP 400)"},
+		{"long message", nil, `400 {"message":"` + strings.Repeat("é", 5000) + `"}`, false, "(HTTP 400: " + strings.Repeat("é", maxDetail) + "...)"},
 		{"sign-in page", nil, `200 <html>`, false, "not readable"},
 	}
 	for _, tt := range tests {
