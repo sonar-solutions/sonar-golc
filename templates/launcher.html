@@ -26,8 +26,18 @@
       aside dl { margin:14px 0 0; }
       aside dt { color:var(--muted); font-size:13px; border-top:1px solid var(--line); padding-top:9px; }
       aside dd { margin:1px 0 10px; font-weight:500; overflow-wrap:anywhere; }
-      .how { max-width:680px; }
-      .how ol { margin:0; padding-left:20px; display:grid; gap:10px; }
+
+      /* The start screen has no sidebar: choosing a platform is all there is to do on it. */
+      .page.starting { grid-template-columns:minmax(0,1fr); }
+      .starting main { padding-top:56px; }
+      #screen-start { max-width:960px; margin:0 auto; }
+      #platformTiles { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; margin:28px 0 20px; }
+      .platform-tile { display:flex; gap:16px; align-items:center; padding:18px 20px; border:1px solid var(--border); border-radius:8px;
+                       background:#fff; color:inherit; text-align:left; cursor:pointer; }
+      .platform-tile:hover { border-color:var(--blue); background:var(--tint); }
+      .platform-tile .icon { width:28px; height:28px; }
+      .platform-tile b { font-size:16px; font-weight:600; }
+      .platform-tile small { font-size:13px; }
 
       .grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:16px 20px; align-items:start; }
       .field .label { display:flex; align-items:center; gap:7px; font-size:13px; font-weight:600; }
@@ -126,6 +136,7 @@
       }
       @media (max-width:900px) {
         .grid { grid-template-columns:minmax(0,1fr); }
+        .starting main { padding-top:20px; }
         .top { flex-direction:column; gap:12px; }
         #screen-run .top > div:first-child { flex:none; }
         .phases { margin:0; }
@@ -136,6 +147,10 @@
         .step i { width:20px; }
         .tip > div, #optional .tip > div { left:-90px; width:min(300px,72vw); }
         .tip > div { top:26px; }
+      }
+      @media (max-width:600px) {
+        #platformTiles { grid-template-columns:minmax(0,1fr); }
+        .platform-tile { padding:12px 16px; }
       }
       @media (max-width:480px) {
         .group-row { flex-direction:column; align-items:flex-start; }
@@ -159,8 +174,8 @@
       <button type="button" class="dl" id="newScan" hidden>New scan</button>
     </nav>
 
-    <div class="page">
-      <aside id="platforms" aria-labelledby="platformsTitle">
+    <div class="page starting">
+      <aside id="platforms" aria-labelledby="platformsTitle" hidden>
         <h2 id="platformsTitle">Where is your code?</h2>
         <p>Choose one to set up the scan</p>
         <div id="platformList"></div>
@@ -173,16 +188,10 @@
 
       <main>
         <div id="screen-start">
-          <h1 tabindex="-1">Count your lines of code</h1>
-          <p class="lead">Choose where your code is to begin.</p>
-          <section class="card how">
-            <header><h2>How it works</h2></header>
-            <ol>
-              <li><b>Connect.</b> Enter an access token that can read your repositories. Local folders need none.</li>
-              <li><b>Count.</b> GoLC clones each repository, counts its lines and deletes the copy.</li>
-              <li><b>Review.</b> Leave out languages, repositories or folders, then download the report.</li>
-            </ol>
-          </section>
+          <h1 tabindex="-1">Where is your code?</h1>
+          <p class="lead">Choose one to set up the scan.</p>
+          <div id="platformTiles"></div>
+          <p class="muted">GoLC clones each repository, counts its lines and deletes the copy.</p>
         </div>
 
         <form id="screen-setup" autocomplete="off" novalidate hidden>
@@ -693,7 +702,8 @@
       function show(name) {
         const isScan = name === 'run' || name === 'done' || name === 'failed';
         screens.forEach(other => { byId('screen-' + other).hidden = other !== name; });
-        byId('platforms').hidden = isScan;
+        document.querySelector('.page').classList.toggle('starting', name === 'start');
+        byId('platforms').hidden = isScan || name === 'start';
         byId('settings').hidden = !isScan;
         byId('logCard').hidden = !isScan;
         byId('debugLog').hidden = name === 'run';
@@ -982,10 +992,18 @@
 
       /* ── Start ── */
 
-      Object.entries(platforms).forEach(([key, {name, where, icon:kind}]) => {
-        const button = el('button', {type:'button', className:'platform', 'aria-pressed':'false'}, icon(kind), el('span', null, el('b', null, name), el('small', null, where)));
+      function platformButton(key, props) {
+        const {name, where, icon:kind} = platforms[key];
+        const button = el('button', {type:'button', ...props}, icon(kind), el('span', null, el('b', null, name), el('small', null, where)));
         button.dataset.platform = key;
         button.addEventListener('click', () => choosePlatform(key));
+        return button;
+      }
+
+      // Tiles on the start screen, and a list beside the form to change the choice.
+      Object.keys(platforms).forEach(key => {
+        byId('platformTiles').append(platformButton(key, {className:'platform-tile'}));
+        const button = platformButton(key, {className:'platform', 'aria-pressed':'false'});
         byId('platformList').append(key === 'File' ? el('div', {className:'group'}, button) : button);
       });
 
