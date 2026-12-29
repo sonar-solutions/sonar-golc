@@ -246,16 +246,21 @@ Which one depends on **Branch** under [Optional settings](#optional-settings):
 | Setting | Branch counted | Use it when |
 |---------|----------------|-------------|
 | **Default branch** (default) | the repository's **default** branch | Almost always. Fastest, and matches what SonarQube analyses. |
-| **Most recently active branch** | the **most recently active** branch | Your main line of work is not the default branch. |
 | **A branch you name** | that **exact branch**, in every repository | You size a named branch such as `develop` or `release/2025`. |
 
-"Most recently active" means the branch with the most commits in a recent window: the
-**last month** on every platform except **Bitbucket Data Center**, which looks back
-**five months**.
+With **A branch you name**, you also choose what happens to a repository that does not have
+that branch:
 
-> **If no branch has commits in that window, GoLC falls back to the default branch.** For
-> repositories that have been quiet, this setting therefore changes nothing.
-> Use **A branch you name** if you need a particular branch counted regardless of activity.
+| If a repository doesn't have this branch | What happens |
+|------------------------------------------|--------------|
+| **Count its default branch** (default) | The repository stays in the total, counted on its default branch. |
+| **Skip the repository** | The repository is left out of the total. |
+
+The name must match exactly: `release` does not match `release/2025`. Either way, the
+dashboard and the PDF list the repositories that did not have the branch.
+
+If a repository has no default branch, GoLC counts `main`, then `master`, then the first
+branch the platform lists.
 
 ---
 
@@ -274,6 +279,9 @@ In the CSV, **Project** is the project on Azure DevOps and Bitbucket, and the su
 GitLab. It is empty on GitHub, which has no such level.
 
 Archived and empty repositories are not counted. **See the N not counted** lists them by name.
+
+If GoLC cannot list a project or group, or cannot read a repository, the scan continues with
+the rest. The dashboard and the PDF then name what is missing from the total, with the reason.
 
 The scan also saves both for the full scan in the `Results/` folder next to the binary, as
 `GlobalReport_full-scan.pdf` and `RepositorySummary_full-scan.csv`. Nothing you leave out on

@@ -69,6 +69,7 @@ func TestFoundLine(t *testing.T) {
 			"1,139 found: 511 archived, 2 empty"},
 		{"every reason", &ScanSummaryView{Scanned: 20, Analyzed: 6, Archived: 2, Empty: 3, Excluded: 5, Skipped: 4, Deselected: 1},
 			"20 found: 2 archived, 3 empty, 5 excluded in the scan settings, 4 not analyzed, 1 left out by you"},
+		{"without the branch", &ScanSummaryView{Scanned: 9, Analyzed: 6, NoBranch: 3, Branch: "dev"}, "9 found: 3 without the branch dev"},
 	}
 	for _, tc := range tests {
 		pd := PageData{ScanSummary: tc.summary}
@@ -100,5 +101,34 @@ func TestNotCountedRepositoriesAreListed(t *testing.T) {
 	}
 	if strings.Contains(renderTemplate(t, PageData{}), "<dialog") {
 		t.Error("the box should be omitted when every repository is counted")
+	}
+}
+
+// The page names the repositories without the branch the user typed, whichever way they
+// were handled.
+func TestRepositoriesWithoutTheNamedBranchAreListed(t *testing.T) {
+	skipped := buildNotCountedView([]utils.NotCountedRepo{{Org: orgAcme, Repository: "api", Reason: utils.NotCountedNoBranch}})
+	if skipped.Total() != 1 || len(skipped.Archived) != 0 {
+		t.Errorf("view = %+v, want one repository, not archived", skipped)
+	}
+	summary := buildScanSummaryView(&utils.ScanSummary{Scanned: 3, Analyzed: 2, NoBranch: 1, Branch: "dev"}, 0, 0)
+	out := renderTemplate(t, PageData{ScanSummary: summary, NotCounted: skipped})
+	for _, want := range []string{"See the 1 not counted", "Without the branch dev", "acme / api"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("skipped: rendered page missing %q", want)
+		}
+	}
+	const card = `id="other-branch"`
+	if strings.Contains(out, card) {
+		t.Error("nothing was counted on its default branch, so the card should be left out")
+	}
+
+	summary = buildScanSummaryView(&utils.ScanSummary{Scanned: 3, Analyzed: 3, Branch: "dev",
+		OtherBranch: []utils.OtherBranchRepo{{Org: orgAcme, Repository: "web", Branch: "trunk"}}}, 0, 0)
+	out = renderTemplate(t, PageData{ScanSummary: summary})
+	for _, want := range []string{card, "See the 1 counted on their default branch", "don’t have the branch dev", "web</td>", "trunk</td>"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("counted on the default branch: rendered page missing %q", want)
+		}
 	}
 }

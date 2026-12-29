@@ -73,17 +73,6 @@ func TestFetchDisabledRepoIDs_BadJSONIsEmpty(t *testing.T) {
 	}
 }
 
-func TestAzureDiscoverySkipped(t *testing.T) {
-	// 20 discovered, 2 empty, 3 excluded, 1 archived, 10 analyzed -> 4 dropped mid-loop.
-	if got := azureDiscoverySkipped(20, 2, 3, 1, 10); got != 4 {
-		t.Errorf("azureDiscoverySkipped = %d, want 4", got)
-	}
-	// Never negative, even if the counts somehow over-subtract.
-	if got := azureDiscoverySkipped(5, 2, 3, 1, 10); got != 0 {
-		t.Errorf("azureDiscoverySkipped should floor at 0, got %d", got)
-	}
-}
-
 // TestListReposForProject_CountsDisabled is the core #74 assertion: a disabled
 // (archived-equivalent) repo is counted as archived and dropped from the analyzed
 // set, while a normal repo is returned.
@@ -102,8 +91,6 @@ func TestListReposForProject_CountsDisabled(t *testing.T) {
 			{Id: &disabledID, Name: &disabledName},
 			{Id: &enabledID, Name: &enabledName},
 		},
-		items:    &[]git.GitItem{{}},        // non-empty content
-		branches: &[]git.GitBranchStats{{}}, // at least one branch
 	}
 
 	parms := ParamsProjectAzure{
@@ -112,26 +99,25 @@ func TestListReposForProject_CountsDisabled(t *testing.T) {
 		Exclusionlist: &utils.ExclusionList{Projects: map[string]bool{}, Repos: map[string]bool{}},
 	}
 
-	archived, empty, excluded, repos, err := listReposForProject(context.Background(), parms, "PROJ", fc)
+	archived, excluded, repos, err := listReposForProject(context.Background(), parms, "PROJ", fc)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if archived != 1 {
 		t.Errorf("archived = %d, want 1 (the disabled repo)", archived)
 	}
-	if empty != 0 || excluded != 0 {
-		t.Errorf("empty=%d excluded=%d, want 0 and 0", empty, excluded)
+	if excluded != 0 {
+		t.Errorf("excluded = %d, want 0", excluded)
 	}
 	if len(repos) != 1 || *repos[0].Name != enabledName {
 		t.Errorf("expected only the live repo returned, got %d repos", len(repos))
 	}
 }
 
-// TestListReposForProject_ExcludedAndEmpty covers the exclusion and empty-repo
-// filter branches alongside the archived one.
-func TestListReposForProject_ExcludedAndEmpty(t *testing.T) {
+// TestListReposForProject_Excluded covers the exclusion filter alongside the archived one.
+func TestListReposForProject_Excluded(t *testing.T) {
 	excludedID := uuid.New()
-	emptyID := uuid.New()
+	otherID := uuid.New()
 
 	// No repos are disabled here; the REST endpoint returns an empty set.
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -139,14 +125,12 @@ func TestListReposForProject_ExcludedAndEmpty(t *testing.T) {
 	}))
 	defer ts.Close()
 
-	excludedName, emptyName := "excluded-repo", "empty-repo"
+	excludedName, otherName := "excluded-repo", "other-repo"
 	fc := &fakeGitClient{
 		repos: &[]git.GitRepository{
 			{Id: &excludedID, Name: &excludedName},
-			{Id: &emptyID, Name: &emptyName},
+			{Id: &otherID, Name: &otherName},
 		},
-		items:    &[]git.GitItem{},        // empty content -> repo counts as empty
-		branches: &[]git.GitBranchStats{}, // no branches
 	}
 
 	parms := ParamsProjectAzure{
@@ -158,14 +142,14 @@ func TestListReposForProject_ExcludedAndEmpty(t *testing.T) {
 		},
 	}
 
-	archived, empty, excluded, repos, err := listReposForProject(context.Background(), parms, "PROJ", fc)
+	archived, excluded, repos, err := listReposForProject(context.Background(), parms, "PROJ", fc)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if archived != 0 || excluded != 1 || empty != 1 {
-		t.Errorf("archived=%d excluded=%d empty=%d, want 0/1/1", archived, excluded, empty)
+	if archived != 0 || excluded != 1 {
+		t.Errorf("archived=%d excluded=%d, want 0/1", archived, excluded)
 	}
-	if len(repos) != 0 {
-		t.Errorf("expected no analyzable repos, got %d", len(repos))
+	if len(repos) != 1 || *repos[0].Name != otherName {
+		t.Errorf("expected only %s, got %d repos", otherName, len(repos))
 	}
 }

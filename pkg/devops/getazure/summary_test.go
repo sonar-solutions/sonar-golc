@@ -32,10 +32,8 @@ func TestPrintSummaryReportsRepositoriesDroppedBeforeAnalysis(t *testing.T) {
 	out := captureSummaryLog(t)
 
 	printSummary("DefaultCollection", SummaryStats{
-		NbRepos:          3,
-		Analyzed:         2,
-		TotalBranches:    2,
-		DiscoverySkipped: 1,
+		NbRepos:  3,
+		Analyzed: 2,
 	})
 
 	logged := out.String()
@@ -54,10 +52,8 @@ func TestPrintSummaryReportsAnalysedCountNotTheArithmetic(t *testing.T) {
 	// Three discovered, none in a filtered category, but only two carry the configured
 	// branch: NbRepos - empty - excluded - archived would say three.
 	printSummary("DefaultCollection", SummaryStats{
-		NbRepos:          3,
-		Analyzed:         2,
-		TotalBranches:    2,
-		DiscoverySkipped: 1,
+		NbRepos:  3,
+		Analyzed: 2,
 	})
 
 	logged := out.String()
@@ -75,12 +71,11 @@ func TestPrintSummaryReconcilesTheFilteredCategories(t *testing.T) {
 	out := captureSummaryLog(t)
 
 	printSummary("DefaultCollection", SummaryStats{
-		NbRepos:       30,
-		EmptyRepo:     2,
-		TotalExclude:  2,
-		TotalArchiv:   1,
-		Analyzed:      25, // 30 - 2 - 2 - 1
-		TotalBranches: 25,
+		NbRepos:      30,
+		EmptyRepo:    2,
+		TotalExclude: 2,
+		TotalArchiv:  1,
+		Analyzed:     25, // 30 - 2 - 2 - 1
 	})
 
 	logged := out.String()
@@ -98,9 +93,8 @@ func TestPrintSummarySaysNothingWhenNothingWasDropped(t *testing.T) {
 	out := captureSummaryLog(t)
 
 	printSummary("DefaultCollection", SummaryStats{
-		NbRepos:       30,
-		Analyzed:      30,
-		TotalBranches: 30,
+		NbRepos:  30,
+		Analyzed: 30,
 	})
 
 	logged := out.String()

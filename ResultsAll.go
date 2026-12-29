@@ -334,6 +334,7 @@ func (p PageData) FoundLine() string {
 	}{
 		{p.ScanSummary.Archived, "archived"},
 		{p.ScanSummary.Empty, "empty"},
+		{p.ScanSummary.NoBranch, "without the branch " + p.ScanSummary.Branch},
 		{p.ScanSummary.Excluded, "excluded in the scan settings"},
 		{p.ScanSummary.Skipped, "not analyzed"},
 		{p.ScanSummary.Deselected, "left out by you"},
@@ -380,17 +381,22 @@ func (p PageData) languagesWhere(keep func(LanguageData) bool) []LanguageData {
 type NotCountedView struct {
 	Archived []utils.NotCountedRepo
 	Empty    []utils.NotCountedRepo
+	// NoBranch are the ones without the branch the user named.
+	NoBranch []utils.NotCountedRepo
 }
 
 // Total is how many repositories the box lists.
-func (v NotCountedView) Total() int { return len(v.Archived) + len(v.Empty) }
+func (v NotCountedView) Total() int { return len(v.Archived) + len(v.Empty) + len(v.NoBranch) }
 
 func buildNotCountedView(repos []utils.NotCountedRepo) NotCountedView {
 	var view NotCountedView
 	for _, repo := range repos {
-		if repo.Reason == utils.NotCountedEmpty {
+		switch repo.Reason {
+		case utils.NotCountedEmpty:
 			view.Empty = append(view.Empty, repo)
-		} else {
+		case utils.NotCountedNoBranch:
+			view.NoBranch = append(view.NoBranch, repo)
+		default:
 			view.Archived = append(view.Archived, repo)
 		}
 	}
@@ -540,7 +546,8 @@ func repositoryPageURL(key string) string {
 
 // ScanSummaryView is the template-facing view of utils.ScanSummary. Analyzed is
 // adjusted for repos that failed during the analysis phase, and Skipped is that
-// failure count, so the row reconciles: Scanned = Analyzed + Archived + Empty + Excluded + Skipped.
+// failure count, so the row reconciles: Scanned = Analyzed + Archived + Empty + Excluded +
+// NoBranch + Skipped.
 //
 // Deselected is reported separately and is NOT subtracted from Analyzed: those
 // repositories were analyzed, and Excluded already means "filtered out before
@@ -553,6 +560,13 @@ type ScanSummaryView struct {
 	Excluded   int
 	Skipped    int
 	Deselected int
+	// NoBranch counts the repositories skipped because they do not have Branch, the branch
+	// the user named. OtherBranch are the ones counted on their default branch instead.
+	NoBranch    int
+	Branch      string
+	OtherBranch []utils.OtherBranchRepo
+	// Unlisted are the projects or groups whose repositories could not be listed.
+	Unlisted []utils.Unlisted
 }
 
 var globalInfo Globalinfo       // Variable pour stocker les infos globales
@@ -1108,7 +1122,7 @@ func adjustGlobalInfo(ginfo Globalinfo, languages []LanguageData, kept []Reposit
 // Analysis-phase failures (skippedCount, from analysis_skipped.json) are subtracted
 // from the analyzed count and folded together with the summary's discovery-phase
 // Skipped total, so the displayed row reconciles:
-// Scanned = Analyzed + Archived + Empty + Excluded + Skipped. Returns nil when no
+// Scanned = Analyzed + Archived + Empty + Excluded + NoBranch + Skipped. Returns nil when no
 // summary was persisted.
 func buildScanSummaryView(summary *utils.ScanSummary, skippedCount, deselectedCount int) *ScanSummaryView {
 	if summary == nil {
@@ -1126,6 +1140,11 @@ func buildScanSummaryView(summary *utils.ScanSummary, skippedCount, deselectedCo
 		Excluded:   summary.Excluded,
 		Skipped:    summary.Skipped + skippedCount,
 		Deselected: deselectedCount,
+
+		NoBranch:    summary.NoBranch,
+		Branch:      summary.Branch,
+		OtherBranch: summary.OtherBranch,
+		Unlisted:    summary.Unlisted,
 	}
 }
 

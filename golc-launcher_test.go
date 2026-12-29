@@ -191,6 +191,7 @@ func TestSummaryReadsTheResults(t *testing.T) {
 	for path, content := range map[string]string{
 		"Results/GlobalReport.json":       `{"TotalLinesOfCode":"1.22K","NumberRepos":2}`,
 		utils.SkippedReposPath("Results"): `{"SkippedRepositories":[{"RepoSlug":"big","Reason":"clone timed out"}]}`,
+		utils.ScanSummaryPath("Results"):  `{"Unlisted":[{"Kind":"group","Name":"mistyped","Reason":"404"}]}`,
 	} {
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			t.Fatal(err)
@@ -202,6 +203,9 @@ func TestSummaryReadsTheResults(t *testing.T) {
 	got := read()
 	if got.LinesOfCode != "1.22K" || got.Repositories != 2 || len(got.Skipped) != 1 || got.Skipped[0].RepoSlug != "big" {
 		t.Errorf("summary = %+v, want 1.22K lines, 2 repositories and big skipped", got)
+	}
+	if want := []utils.Unlisted{{Kind: "group", Name: "mistyped", Reason: "404"}}; !slices.Equal(got.Unlisted, want) {
+		t.Errorf("unlisted = %+v, want %+v", got.Unlisted, want)
 	}
 }
 

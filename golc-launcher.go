@@ -179,16 +179,16 @@ var platformDefaults = map[string]map[string]interface{}{
 		"DevOps": "github", "Url": "https://api.github.com/", "Apiver": "2022-11-28",
 		"Baseapi": "github.com", "Protocol": "https", "FileExclusion": "",
 		"Multithreading": true, "Workers": float64(10), "NumberWorkerRepos": float64(10),
-		"ResultAll": true, "Org": true, "Period": float64(-1), "Factor": float64(33),
-		"DefaultBranch": true, "Stats": false, "ResultByFile": true,
+		"ResultAll": true, "Org": true, "Factor": float64(33),
+		"DefaultBranch": true, "SkipMissingBranch": false, "Stats": false, "ResultByFile": true,
 		"FolderKeywords": []interface{}{}, "FileNamePatterns": []interface{}{},
 		"WorkDir": "", "Repos": "", "Project": "", "Branch": "", "CloneTimeout": float64(15),
 	},
 	"GithubEnterprise": {
 		"DevOps": "github", "Apiver": "2022-11-28", "FileExclusion": "",
 		"Multithreading": true, "Workers": float64(10), "NumberWorkerRepos": float64(10),
-		"ResultAll": true, "Org": true, "Period": float64(-1), "Factor": float64(33),
-		"DefaultBranch": true, "Stats": false, "ResultByFile": true,
+		"ResultAll": true, "Org": true, "Factor": float64(33),
+		"DefaultBranch": true, "SkipMissingBranch": false, "Stats": false, "ResultByFile": true,
 		"FolderKeywords": []interface{}{}, "FileNamePatterns": []interface{}{},
 		"WorkDir": "", "Repos": "", "Project": "", "Branch": "", "CloneTimeout": float64(15),
 	},
@@ -196,8 +196,8 @@ var platformDefaults = map[string]map[string]interface{}{
 		"DevOps": "gitlab", "Url": "https://gitlab.com/", "Apiver": "v4",
 		"Baseapi": "api/", "Protocol": "https", "FileExclusion": "",
 		"Multithreading": true, "Workers": float64(10), "NumberWorkerRepos": float64(10),
-		"ResultAll": true, "Org": true, "Period": float64(-1), "Factor": float64(33),
-		"DefaultBranch": true, "Stats": false, "ResultByFile": true,
+		"ResultAll": true, "Org": true, "Factor": float64(33),
+		"DefaultBranch": true, "SkipMissingBranch": false, "Stats": false, "ResultByFile": true,
 		"FolderKeywords": []interface{}{}, "FileNamePatterns": []interface{}{},
 		"WorkDir": "", "Repos": "", "Project": "", "Branch": "", "CloneTimeout": float64(15),
 	},
@@ -205,8 +205,8 @@ var platformDefaults = map[string]map[string]interface{}{
 		"DevOps": "bitbucket", "Url": "https://api.bitbucket.org/", "Apiver": "2.0",
 		"Baseapi": "bitbucket.org", "Protocol": "https", "FileExclusion": "",
 		"Multithreading": true, "Workers": float64(10), "NumberWorkerRepos": float64(10),
-		"ResultAll": true, "Org": true, "Period": float64(-1), "Factor": float64(33),
-		"DefaultBranch": true, "Stats": false, "ResultByFile": true,
+		"ResultAll": true, "Org": true, "Factor": float64(33),
+		"DefaultBranch": true, "SkipMissingBranch": false, "Stats": false, "ResultByFile": true,
 		"FolderKeywords": []interface{}{}, "FileNamePatterns": []interface{}{},
 		"WorkDir": "", "Repos": "", "Project": "", "Branch": "", "CloneTimeout": float64(15),
 	},
@@ -214,8 +214,8 @@ var platformDefaults = map[string]map[string]interface{}{
 		"DevOps": "bitbucket_dc", "Apiver": "1.0", "Baseapi": "rest/api/",
 		"FileExclusion":  "",
 		"Multithreading": true, "Workers": float64(10), "NumberWorkerRepos": float64(10),
-		"ResultAll": true, "Org": true, "Period": float64(-5), "Factor": float64(33),
-		"DefaultBranch": true, "Stats": false, "ResultByFile": true,
+		"ResultAll": true, "Org": true, "Factor": float64(33),
+		"DefaultBranch": true, "SkipMissingBranch": false, "Stats": false, "ResultByFile": true,
 		"FolderKeywords": []interface{}{}, "FileNamePatterns": []interface{}{},
 		"WorkDir": "", "Repos": "", "Project": "", "Branch": "", "CloneTimeout": float64(15),
 	},
@@ -223,8 +223,8 @@ var platformDefaults = map[string]map[string]interface{}{
 		"DevOps": "azure", "Url": "https://dev.azure.com/", "Apiver": "7.1",
 		"Baseapi": "_apis/git/", "Protocol": "https", "FileExclusion": "",
 		"Multithreading": true, "Workers": float64(10), "NumberWorkerRepos": float64(10),
-		"ResultAll": true, "Org": true, "Period": float64(-1), "Factor": float64(33),
-		"DefaultBranch": true, "Stats": false, "ResultByFile": true,
+		"ResultAll": true, "Org": true, "Factor": float64(33),
+		"DefaultBranch": true, "SkipMissingBranch": false, "Stats": false, "ResultByFile": true,
 		"FolderKeywords": []interface{}{}, "FileNamePatterns": []interface{}{},
 		"WorkDir": "", "Repos": "", "Project": "", "Branch": "", "CloneTimeout": float64(15),
 	},
@@ -368,10 +368,10 @@ var (
 	reRepoStep = regexp.MustCompile(`(` + stepCloning + `|` + stepCounting + `|` + stepReporting + `|` + stepSkipped + `) <([^>]+)>`)
 
 	// Matches per-repo discovery lines across all platforms, capturing multi-word names.
-	//   GitHub/BB:  "Repo: name - Targeted/Number of branches:"
-	//   BB DC:      "Repo: <name> - Number of branches:"
-	//   Azure:      "Repo N: name - Number of branches:"
-	//   GitLab:     "N Project: Swag Shop - Number of branches:"
+	//   GitHub:     "N Repo: name - Branch: main"
+	//   BB DC:      "Repo: <name> - Branch: <main>"
+	//   Azure/BB:   "Repo N: name - Branch: main"
+	//   GitLab:     "N Project: Swag Shop - Branch: main"
 	reRepoDiscover = regexp.MustCompile(`(?i)(?:Repo(?:\s+\d+)?:|(?:\d+\s+)?Project:)\s+<?([^>]+?)>?\s+[-–]`)
 )
 
@@ -494,10 +494,10 @@ func applyIdentifyPhaseUpdate(clean string, st *scanProgress, ev *ProgressEvent)
 		applyGitLabGroupCount(clean, st, ev)
 	case reRepoDiscover.MatchString(clean):
 		applyRepoDiscovery(clean, st, ev)
-	case strings.Contains(clean, "largest repo") || strings.Contains(clean, "largest Repository"):
+	case strings.Contains(clean, "largest Repository"):
 		ev.Type = "progress"
 		ev.Message = normalizeLogMessage(clean)
-		ev.Label = "Largest branch identified"
+		ev.Label = "Repositories identified"
 	}
 }
 
@@ -1101,6 +1101,7 @@ type summaryResponse struct {
 	LinesOfCode  string              `json:"linesOfCode"`
 	Repositories int                 `json:"repositories"`
 	Skipped      []utils.SkippedRepo `json:"skipped"`
+	Unlisted     []utils.Unlisted    `json:"unlisted"`
 }
 
 // handleSummary gives the outcome of the last scan, from the files it wrote. A scan that
@@ -1110,11 +1111,16 @@ func handleSummary(w http.ResponseWriter, r *http.Request) {
 	if data, err := os.ReadFile("Results/GlobalReport.json"); err == nil {
 		_ = json.Unmarshal(data, &report)
 	}
+	var unlisted []utils.Unlisted
+	if summary := utils.LoadScanSummary("Results"); summary != nil {
+		unlisted = summary.Unlisted
+	}
 	w.Header().Set(contentTypeHeader, contentTypeJSON)
 	_ = json.NewEncoder(w).Encode(summaryResponse{
 		LinesOfCode:  report.TotalLinesOfCode,
 		Repositories: report.NumberRepos,
 		Skipped:      utils.LoadSkippedRepos("Results"),
+		Unlisted:     unlisted,
 	})
 }
 

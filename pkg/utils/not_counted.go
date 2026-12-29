@@ -18,6 +18,9 @@ const (
 	NotCountedArchived NotCountedReason = "archived"
 	// NotCountedEmpty is a repository with no commits.
 	NotCountedEmpty NotCountedReason = "empty"
+	// NotCountedNoBranch is a repository without the branch the user named, when the user
+	// chose to skip those.
+	NotCountedNoBranch NotCountedReason = "no-branch"
 )
 
 // NotCountedRepo names a repository the discovery phase left out, so the results page can
@@ -31,12 +34,20 @@ type NotCountedRepo struct {
 	LastPush string `json:"LastPush,omitempty"`
 }
 
-// notCounted collects the repositories left out during discovery until the scan summary
-// is saved. It is shared by the whole process because one process runs one scan, and the
-// platforms decide what to leave out several calls below the one that saves the summary.
-var notCounted struct {
+// discovery collects what happened to the repositories during discovery until the scan
+// summary is saved. It is shared by the whole process because one process runs one scan,
+// and the platforms decide what to leave out several calls below the one that saves the
+// summary.
+var discovery struct {
 	sync.Mutex
-	repos []NotCountedRepo
+	discoveryRecords
+}
+
+type discoveryRecords struct {
+	notCounted  []NotCountedRepo
+	otherBranch []OtherBranchRepo
+	failed      []SkippedRepo
+	unlisted    []Unlisted
 }
 
 // RecordNotCounted notes a repository the discovery phase left out. lastPush may be zero.
@@ -45,18 +56,18 @@ func RecordNotCounted(reason NotCountedReason, org, repository string, lastPush 
 	if !lastPush.IsZero() {
 		repo.LastPush = lastPush.Format(time.DateOnly)
 	}
-	notCounted.Lock()
-	defer notCounted.Unlock()
-	notCounted.repos = append(notCounted.repos, repo)
+	discovery.Lock()
+	defer discovery.Unlock()
+	discovery.notCounted = append(discovery.notCounted, repo)
 }
 
-// takeNotCounted returns what was recorded and starts over.
-func takeNotCounted() []NotCountedRepo {
-	notCounted.Lock()
-	defer notCounted.Unlock()
-	repos := notCounted.repos
-	notCounted.repos = nil
-	return repos
+// takeDiscoveryRecords returns what was recorded and starts over.
+func takeDiscoveryRecords() discoveryRecords {
+	discovery.Lock()
+	defer discovery.Unlock()
+	records := discovery.discoveryRecords
+	discovery.discoveryRecords = discoveryRecords{}
+	return records
 }
 
 // notCountedReport is the on-disk envelope persisted to

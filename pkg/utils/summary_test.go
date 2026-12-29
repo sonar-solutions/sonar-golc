@@ -71,7 +71,7 @@ func TestNewScanSummary(t *testing.T) {
 
 func TestPersistScanSummary(t *testing.T) {
 	base := t.TempDir()
-	PersistScanSummary(base, ScanSummary{Platform: "gitlab", Analyzed: 4, Archived: 1})
+	PersistScanSummary(base, ScanSummary{Platform: "gitlab", Analyzed: 4, Archived: 1}, BranchChoice{})
 
 	got := LoadScanSummary(base)
 	if got == nil {
@@ -93,7 +93,7 @@ func TestSaveScanSummaryErrorPath(t *testing.T) {
 		t.Error("expected an error when the base path is a file, got nil")
 	}
 	// PersistScanSummary must swallow (log) the error, not panic or propagate.
-	PersistScanSummary(base, ScanSummary{Platform: "x"})
+	PersistScanSummary(base, ScanSummary{Platform: "x"}, BranchChoice{})
 }
 
 func TestLoadScanSummaryMissingFile(t *testing.T) {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 
@@ -356,39 +357,6 @@ func newGitLabClientForServer(t *testing.T, base string) *gitlab.Client {
 	return client
 }
 
-func TestGetCommitCount(t *testing.T) {
-	commitCounts := map[string]int{
-		"main": 1,
-		"dev":  3,
-	}
-	ts := newFakeGitLabServer(t, func(r *http.Request) (int, any) {
-		switch {
-		case strings.HasPrefix(r.URL.Path, apiCommitsPath):
-			ref := r.URL.Query().Get("ref_name")
-			n := commitCounts[ref]
-			commits := make([]map[string]any, n)
-			for i := 0; i < n; i++ {
-				commits[i] = map[string]any{"id": fmt.Sprintf("c%d", i)}
-			}
-			return http.StatusOK, commits
-		default:
-			return 0, nil
-		}
-	})
-	defer ts.Close()
-
-	client := newGitLabClientForServer(t, ts.URL)
-	since := time.Now().Add(-time.Hour)
-	until := time.Now()
-	got, err := getCommitCount(client, 10, "dev", since, until)
-	if err != nil {
-		t.Fatalf("getCommitCount error: %v", err)
-	}
-	if got != 3 {
-		t.Errorf("getCommitCount = %d, want 3", got)
-	}
-}
-
 func TestGetAllGroupProjects(t *testing.T) {
 	ts := newFakeGitLabServer(t, func(r *http.Request) (int, any) {
 		switch r.URL.Path {
@@ -458,91 +426,8 @@ func TestGetBranchHelpers(t *testing.T) {
 	if size := getBranchSize(client, 10, "main"); size != 2 {
 		t.Errorf("getBranchSize = %d, want 2", size)
 	}
-
-	// branchExists
-	if !branchExists(client, 10, "main") {
-		t.Errorf("branchExists(main) = false, want true")
-	}
-	if branchExists(client, 10, "feature") {
-		t.Errorf("branchExists(feature) = true, want false")
-	}
 }
 
-func TestGetMainBranchWithCommits(t *testing.T) {
-	commitCounts := map[string]int{
-		"main": 1,
-		"dev":  3,
-	}
-	ts := newFakeGitLabServer(t, func(r *http.Request) (int, any) {
-		switch {
-		case r.URL.Path == apiBranchesListPath:
-			return http.StatusOK, []map[string]any{
-				{"name": "main"},
-				{"name": "dev"},
-			}
-		case strings.HasPrefix(r.URL.Path, apiCommitsPath):
-			ref := r.URL.Query().Get("ref_name")
-			n := commitCounts[ref]
-			commits := make([]map[string]any, n)
-			for i := 0; i < n; i++ {
-				commits[i] = map[string]any{"id": fmt.Sprintf("c%d", i)}
-			}
-			return http.StatusOK, commits
-		default:
-			return 0, nil
-		}
-	})
-	defer ts.Close()
-	client := newGitLabClientForServer(t, ts.URL)
-
-	since := time.Now().Add(-24 * time.Hour)
-	until := time.Now()
-	branch, size, nbr, err := getMainBranch(client, 10, since, until)
-	if err != nil {
-		t.Fatalf("getMainBranch error: %v", err)
-	}
-	if branch != "dev" || size != 3 || nbr != 2 {
-		t.Errorf("getMainBranch = (%s,%d,%d), want (dev,3,2)", branch, size, nbr)
-	}
-}
-
-func TestGetMainBranchWithoutCommitsFallsBackToDefault(t *testing.T) {
-	ts := newFakeGitLabServer(t, func(r *http.Request) (int, any) {
-		switch {
-		case r.URL.Path == apiBranchesListPath:
-			return http.StatusOK, []map[string]any{
-				{"name": "main"},
-				{"name": "empty"},
-			}
-		case strings.HasPrefix(r.URL.Path, apiCommitsPath):
-			// zero commits for both branches
-			return http.StatusOK, []any{}
-		case r.URL.Path == apiProjectPath:
-			return http.StatusOK, map[string]any{"id": 10, "default_branch": "main"}
-		case r.URL.Path == apiTreePath:
-			// default branch size
-			return http.StatusOK, []map[string]any{
-				{"id": "1", "name": "a"},
-				{"id": "2", "name": "b"},
-				{"id": "3", "name": "c"},
-			}
-		default:
-			return 0, nil
-		}
-	})
-	defer ts.Close()
-	client := newGitLabClientForServer(t, ts.URL)
-
-	since := time.Now().Add(-24 * time.Hour)
-	until := time.Now()
-	branch, size, nbr, err := getMainBranch(client, 10, since, until)
-	if err != nil {
-		t.Fatalf("getMainBranch error: %v", err)
-	}
-	if branch != "main" || size != 3 || nbr != 2 {
-		t.Errorf("getMainBranch = (%s,%d,%d), want (main,3,2)", branch, size, nbr)
-	}
-}
 func TestLoadExclusionReposSuccess(t *testing.T) {
 	dir := t.TempDir()
 	file := filepath.Join(dir, "exclusions.txt")
@@ -620,98 +505,6 @@ func TestIsProjectExcludedOrInvalid(t *testing.T) {
 	}
 	if empty != 0 || archived != 1 {
 		t.Errorf("expected archived counter incremented, got empty=%d archived=%d", empty, archived)
-	}
-}
-
-func TestAnalyzeProjEarlyReturns(t *testing.T) {
-	// excluded path
-	ap := AnalyzeProject{
-		Project: &gitlab.Project{
-			PathWithNamespace: testRepoExcluded,
-		},
-		ExclusionList: ExclusionRepos{testRepoExcluded: true},
-	}
-	pb, excl, emp, arch := analyzeProj(ap)
-	if excl != 1 || emp != 0 || arch != 0 || (pb != ProjectBranch{}) {
-		t.Errorf("excluded path invalid result: pb=%+v excl=%d emp=%d arch=%d", pb, excl, emp, arch)
-	}
-
-	// empty path
-	ap = AnalyzeProject{
-		Project: &gitlab.Project{
-			PathWithNamespace: testRepoEmpty,
-			EmptyRepo:         true,
-		},
-	}
-	pb, excl, emp, arch = analyzeProj(ap)
-	if excl != 0 || emp != 1 || arch != 0 || (pb != ProjectBranch{}) {
-		t.Errorf("empty path invalid result: pb=%+v excl=%d emp=%d arch=%d", pb, excl, emp, arch)
-	}
-
-	// archived path
-	ap = AnalyzeProject{
-		Project: &gitlab.Project{
-			PathWithNamespace: testRepoArchived,
-			Archived:          true,
-		},
-	}
-	pb, excl, emp, arch = analyzeProj(ap)
-	if excl != 0 || emp != 0 || arch != 1 || (pb != ProjectBranch{}) {
-		t.Errorf("archived path invalid result: pb=%+v excl=%d emp=%d arch=%d", pb, excl, emp, arch)
-	}
-}
-
-func TestProcessProjectCounterIncrements(t *testing.T) {
-	// Ensure isolated environment and logging directory exist to avoid logger fatal
-	_, cleanup := setupTestEnvironment(t, "test_gitlab_process_project_*")
-	defer cleanup()
-	createTestDirectories(t, []string{"Logs"})
-
-	// Setup a real spinner to avoid nil deref if used (shouldn't be used on early returns)
-	sp := spinner.New(spinner.CharSets[1], 10*time.Millisecond)
-
-	// excluded
-	excluded := 0
-	empty := 0
-	archived := 0
-	ap := AnalyzeProject{
-		Project: &gitlab.Project{
-			PathWithNamespace: testRepoExcluded,
-		},
-		ExclusionList: ExclusionRepos{testRepoExcluded: true},
-		Spin1:         sp,
-	}
-	list, cpt := processProject(ap, 1, sp, nil, &empty, &archived, &excluded)
-	if len(list) != 0 || cpt != 1 || excluded != 1 || empty != 0 || archived != 0 {
-		t.Errorf("excluded: list=%v cpt=%d excl=%d empty=%d arch=%d", list, cpt, excluded, empty, archived)
-	}
-
-	// empty
-	excluded, empty, archived = 0, 0, 0
-	ap = AnalyzeProject{
-		Project: &gitlab.Project{
-			PathWithNamespace: testRepoEmpty,
-			EmptyRepo:         true,
-		},
-		Spin1: sp,
-	}
-	list, cpt = processProject(ap, 1, sp, nil, &empty, &archived, &excluded)
-	if len(list) != 0 || cpt != 1 || excluded != 0 || empty != 1 || archived != 0 {
-		t.Errorf("empty: list=%v cpt=%d excl=%d empty=%d arch=%d", list, cpt, excluded, empty, archived)
-	}
-
-	// archived
-	excluded, empty, archived = 0, 0, 0
-	ap = AnalyzeProject{
-		Project: &gitlab.Project{
-			PathWithNamespace: testRepoArchived,
-			Archived:          true,
-		},
-		Spin1: sp,
-	}
-	list, cpt = processProject(ap, 1, sp, nil, &empty, &archived, &excluded)
-	if len(list) != 0 || cpt != 1 || excluded != 0 || empty != 0 || archived != 1 {
-		t.Errorf("archived: list=%v cpt=%d excl=%d empty=%d arch=%d", list, cpt, excluded, empty, archived)
 	}
 }
 
@@ -807,304 +600,92 @@ func TestFindValidProjectAcrossOrgs(t *testing.T) {
 	}
 }
 
-func TestAnalyzeSpecificBranchForProjects(t *testing.T) {
-	ts := newFakeGitLabServer(t, func(r *http.Request) (int, any) {
-		switch {
-		case strings.HasPrefix(r.URL.Path, apiBranchesPrefixPath):
-			return http.StatusOK, map[string]any{"name": "main"}
-		case r.URL.Path == apiTreePath:
-			return http.StatusOK, []map[string]any{
-				{"id": "1"},
-			}
-		default:
-			return 0, nil
-		}
-	})
-	defer ts.Close()
-	client := newGitLabClientForServer(t, ts.URL)
-	// ensure Logs dir for logger
-	_ = os.MkdirAll("Logs", 0755)
-	sp := spinner.New(spinner.CharSets[1], 10*time.Millisecond)
-	projects := []*gitlab.Project{
-		{ID: 10, PathWithNamespace: "g/p", Name: "p"},
-	}
-	branches, total := analyzeSpecificBranchForProjects(client, projects, "g", "main", sp)
-	if len(branches) != 1 || total != 1 {
-		t.Fatalf("analyzeSpecificBranchForProjects unexpected: branches=%+v total=%d", branches, total)
-	}
-	if branches[0].Org != "g" || branches[0].RepoSlug != "p" || branches[0].MainBranch != "main" {
-		t.Fatalf("branch data mismatch: %+v", branches[0])
-	}
+// branchCases is what to count in the repositories of the branch tests, for each choice.
+var branchCases = map[string]struct {
+	choice utils.BranchChoice
+	want   map[string]string
+}{
+	"default branch": {utils.BranchChoice{},
+		map[string]string{"usual": "main", "no-branch": "trunk", "no-default": "master"}},
+	"named, or the default": {utils.BranchChoice{Name: "release/1"},
+		map[string]string{"usual": "release/1", "no-branch": "trunk", "no-default": "master"}},
+	"named, or skipped": {utils.BranchChoice{Name: "release/1", SkipMissing: true},
+		map[string]string{"usual": "release/1"}},
 }
 
-// TestGetDefaultBranchDetails covers the cheap DefaultBranch=true resolver:
-// it returns the project's default branch and its size without enumerating
-// every branch, and errors when the project has no default branch.
-func TestGetDefaultBranchDetails(t *testing.T) {
-	_, cleanup := setupTestEnvironment(t, "gl_default_branch_*")
-	defer cleanup()
-	createTestDirectories(t, []string{"Logs"})
-
+// TestSelectProjectsBranches covers every way a project can answer the question of which
+// branch to count, for a whole group and for one project.
+func TestSelectProjectsBranches(t *testing.T) {
+	projects := []map[string]any{
+		{"id": 1, "name": "usual", "path_with_namespace": "grp/usual", "default_branch": "main"},
+		{"id": 2, "name": "no-branch", "path_with_namespace": "grp/no-branch", "default_branch": "trunk"},
+		{"id": 3, "name": "no-default", "path_with_namespace": "grp/no-default"},
+		{"id": 4, "name": "empty", "path_with_namespace": "grp/empty"},
+		{"id": 5, "name": "refused", "path_with_namespace": "grp/refused"},
+	}
+	branches := map[string][]map[string]any{
+		"1": {{"name": "main"}, {"name": "release/1"}, {"name": "release/1-old"}},
+		"2": {{"name": "trunk"}, {"name": "release/1-old"}},
+		"3": {{"name": "dev"}, {"name": "master"}},
+		"4": {},
+	}
 	ts := newFakeGitLabServer(t, func(r *http.Request) (int, any) {
-		if r.URL.Path == apiTreePath {
-			return http.StatusOK, []map[string]any{{"id": "1"}, {"id": "2"}}
-		}
-		return 0, nil
-	})
-	defer ts.Close()
-	client := newGitLabClientForServer(t, ts.URL)
-
-	// Success: default branch + its size, exactly one branch.
-	project := &gitlab.Project{ID: 10, Name: "p", PathWithNamespace: "g/p", DefaultBranch: "main"}
-	branch, size, nbr, err := getDefaultBranchDetails(client, project)
-	if err != nil {
-		t.Fatalf("getDefaultBranchDetails error: %v", err)
-	}
-	if branch != "main" || size != 2 || nbr != 1 {
-		t.Errorf("getDefaultBranchDetails = (%s,%d,%d), want (main,2,1)", branch, size, nbr)
-	}
-
-	// Error: project without a default branch.
-	if _, _, _, err := getDefaultBranchDetails(client, &gitlab.Project{ID: 10, Name: "p"}); err == nil {
-		t.Errorf("getDefaultBranchDetails expected error for empty default branch")
-	}
-}
-
-// TestAnalyzeMainBranchForProjectsModes verifies the defaultBranchOnly switch:
-// true -> the repo default branch only (cheap); false -> the most active branch
-// across all branches (expensive).
-func TestAnalyzeMainBranchForProjectsModes(t *testing.T) {
-	_, cleanup := setupTestEnvironment(t, "gl_mainbranch_modes_*")
-	defer cleanup()
-	createTestDirectories(t, []string{"Logs"})
-
-	commitCounts := map[string]int{"main": 1, "dev": 3}
-	ts := newFakeGitLabServer(t, func(r *http.Request) (int, any) {
+		path := strings.TrimPrefix(r.URL.Path, "/api/v4/")
 		switch {
-		case r.URL.Path == apiBranchesListPath:
-			return http.StatusOK, []map[string]any{{"name": "main"}, {"name": "dev"}}
-		case strings.HasPrefix(r.URL.Path, apiCommitsPath):
-			ref := r.URL.Query().Get("ref_name")
-			commits := make([]map[string]any, commitCounts[ref])
-			for i := range commits {
-				commits[i] = map[string]any{"id": fmt.Sprintf("c%d", i)}
-			}
-			return http.StatusOK, commits
-		case r.URL.Path == apiTreePath:
-			return http.StatusOK, []map[string]any{{"id": "1"}, {"id": "2"}}
-		default:
-			return 0, nil
+		case path == "groups/grp":
+			return http.StatusOK, map[string]any{"id": 1, "full_path": "grp"}
+		case path == "groups/1/projects":
+			return http.StatusOK, projects
+		case path == "projects/grp/no-default":
+			return http.StatusOK, projects[2]
+		case strings.HasSuffix(path, "/repository/tree"):
+			return http.StatusOK, []any{}
 		}
+		id, name, _ := strings.Cut(strings.TrimPrefix(path, "projects/"), "/repository/branches")
+		all, readable := branches[id]
+		if !readable {
+			return http.StatusForbidden, map[string]any{"message": "403 Forbidden"}
+		}
+		if name == "" {
+			return http.StatusOK, all
+		}
+		for _, branch := range all {
+			if "/"+branch["name"].(string) == name {
+				return http.StatusOK, branch
+			}
+		}
+		return http.StatusNotFound, map[string]any{"message": "404 Branch Not Found"}
 	})
 	defer ts.Close()
-	client := newGitLabClientForServer(t, ts.URL)
 
-	sp := spinner.New(spinner.CharSets[1], 10*time.Millisecond)
-	projects := []*gitlab.Project{{ID: 10, Name: "p", PathWithNamespace: "g/p", DefaultBranch: "main"}}
-	since := time.Now().Add(-24 * time.Hour)
-	until := time.Now()
-
-	// defaultBranchOnly=true -> default branch only.
-	got, total := analyzeMainBranchForProjects(client, projects, "g", since, until, true, sp)
-	if len(got) != 1 || total != 1 || got[0].MainBranch != "main" {
-		t.Fatalf("default mode unexpected: %+v total=%d", got, total)
-	}
-
-	// defaultBranchOnly=false -> most active branch (dev has more commits).
-	got, _ = analyzeMainBranchForProjects(client, projects, "g", since, until, false, sp)
-	if len(got) != 1 || got[0].MainBranch != "dev" {
-		t.Fatalf("all-branches mode unexpected: %+v", got)
-	}
-}
-
-// TestHandleDefaultBranchCaseAllProjects exercises the DefaultBranch=true,
-// all-projects path end to end and asserts it selects the default branch.
-func TestHandleDefaultBranchCaseAllProjects(t *testing.T) {
-	_, cleanup := setupTestEnvironment(t, "gl_handle_default_*")
-	defer cleanup()
-	createTestDirectories(t, []string{"Logs"})
-
-	ts := newFakeGitLabServer(t, func(r *http.Request) (int, any) {
-		switch {
-		case r.URL.Path == apiGroupGPath:
-			return http.StatusOK, map[string]any{"id": 1, "name": "g"}
-		case r.URL.Path == apiGroup1ProjectsPath:
-			return http.StatusOK, []map[string]any{
-				{"id": 10, "name": "p", "path_with_namespace": "g/p", "default_branch": "main", "empty_repo": false, "archived": false},
-			}
-		case r.URL.Path == apiTreePath:
-			return http.StatusOK, []map[string]any{{"id": "1"}, {"id": "2"}}
-		default:
-			return 0, nil
+	run := func(project string, choice utils.BranchChoice) (map[string]string, int) {
+		empty, archived, excluded := 0, 0, 0
+		got := map[string]string{}
+		for _, branch := range selectProjects(selectionCtx{
+			client: newGitLabClientForServer(t, ts.URL), project: project, choice: choice,
+			exclusions: ExclusionRepos{}, orgs: []string{"mistyped", "grp"},
+			spin:       spinner.New(spinner.CharSets[1], 10*time.Millisecond),
+			emptyRepos: &empty, archivedRepos: &archived, excludedProjects: &excluded,
+		}) {
+			got[branch.RepoSlug] = branch.MainBranch
 		}
-	})
-	defer ts.Close()
-	client := newGitLabClientForServer(t, ts.URL)
-
-	empty, archived, excl := 0, 0, 0
-	ctx := defaultCtx{
-		client:           client,
-		config:           map[string]interface{}{"Project": ""},
-		exclusions:       ExclusionRepos{},
-		orgs:             []string{"g"},
-		since:            time.Now().Add(-24 * time.Hour),
-		until:            time.Now(),
-		spin:             newSpin1(),
-		emptyRepos:       &empty,
-		archivedRepos:    &archived,
-		excludedProjects: &excl,
+		return got, empty
 	}
-	branches, total := handleDefaultBranchCase(ctx)
-	if len(branches) != 1 || total != 1 || branches[0].MainBranch != "main" {
-		t.Fatalf("handleDefaultBranchCase unexpected: %+v total=%d", branches, total)
-	}
-}
-
-// TestNonDefaultAllProjectsAllBranches exercises the DefaultBranch=false,
-// all-projects/all-branches path and asserts it still selects the most active
-// branch (the behavior preserved by this change).
-func TestNonDefaultAllProjectsAllBranches(t *testing.T) {
-	_, cleanup := setupTestEnvironment(t, "gl_nondefault_all_*")
-	defer cleanup()
-	createTestDirectories(t, []string{"Logs"})
-
-	commitCounts := map[string]int{"main": 1, "dev": 3}
-	ts := newFakeGitLabServer(t, func(r *http.Request) (int, any) {
-		switch {
-		case r.URL.Path == apiGroupGPath:
-			return http.StatusOK, map[string]any{"id": 1, "name": "g"}
-		case r.URL.Path == apiGroup1ProjectsPath:
-			return http.StatusOK, []map[string]any{
-				{"id": 10, "name": "p", "path_with_namespace": "g/p", "default_branch": "main", "empty_repo": false, "archived": false},
+	for name, tc := range branchCases {
+		t.Run(name, func(t *testing.T) {
+			utils.PersistScanSummary(t.TempDir(), utils.ScanSummary{}, utils.BranchChoice{}) // forget what earlier tests recorded
+			if got, empty := run("", tc.choice); !reflect.DeepEqual(got, tc.want) || empty != 1 {
+				t.Errorf("selectProjects() = %v and %d empty, want %v and 1", got, empty, tc.want)
 			}
-		case r.URL.Path == apiBranchesListPath:
-			return http.StatusOK, []map[string]any{{"name": "main"}, {"name": "dev"}}
-		case strings.HasPrefix(r.URL.Path, apiCommitsPath):
-			ref := r.URL.Query().Get("ref_name")
-			commits := make([]map[string]any, commitCounts[ref])
-			for i := range commits {
-				commits[i] = map[string]any{"id": fmt.Sprintf("c%d", i)}
+			base := t.TempDir()
+			utils.PersistScanSummary(base, utils.ScanSummary{}, tc.choice)
+			if got := utils.LoadScanSummary(base).Unlisted; len(got) != 1 || got[0].Kind != "group" || got[0].Name != "mistyped" {
+				t.Errorf("unlisted = %+v, want the mistyped group", got)
 			}
-			return http.StatusOK, commits
-		case r.URL.Path == apiTreePath:
-			return http.StatusOK, []map[string]any{{"id": "1"}}
-		default:
-			return 0, nil
-		}
-	})
-	defer ts.Close()
-	client := newGitLabClientForServer(t, ts.URL)
-
-	empty, archived, excl := 0, 0, 0
-	ctx := nonDefaultCtx{
-		client:           client,
-		config:           map[string]interface{}{"Project": "", "Branch": ""},
-		exclusions:       ExclusionRepos{},
-		orgs:             []string{"g"},
-		since:            time.Now().Add(-24 * time.Hour),
-		until:            time.Now(),
-		spin:             newSpin1(),
-		emptyRepos:       &empty,
-		archivedRepos:    &archived,
-		excludedProjects: &excl,
+		})
 	}
-	branches, total := nonDefaultAllProjectsAllBranches(ctx)
-	if len(branches) != 1 || total != 2 || branches[0].MainBranch != "dev" {
-		t.Fatalf("nonDefaultAllProjectsAllBranches unexpected: %+v total=%d", branches, total)
-	}
-}
-
-// TestHandleDefaultBranchCaseSpecificProject exercises the DefaultBranch=true,
-// single-project path (Project set) and asserts it selects the default branch.
-func TestHandleDefaultBranchCaseSpecificProject(t *testing.T) {
-	_, cleanup := setupTestEnvironment(t, "gl_handle_default_proj_*")
-	defer cleanup()
-	createTestDirectories(t, []string{"Logs"})
-
-	ts := newFakeGitLabServer(t, func(r *http.Request) (int, any) {
-		switch {
-		case r.URL.Path == apiTreePath:
-			return http.StatusOK, []map[string]any{{"id": "1"}, {"id": "2"}}
-		case strings.Contains(r.URL.Path, "g/p"):
-			return http.StatusOK, map[string]any{
-				"id": 10, "name": "p", "path_with_namespace": "g/p",
-				"default_branch": "main", "empty_repo": false, "archived": false,
-			}
-		default:
-			return 0, nil
-		}
-	})
-	defer ts.Close()
-	client := newGitLabClientForServer(t, ts.URL)
-
-	empty, archived, excl := 0, 0, 0
-	ctx := defaultCtx{
-		client:           client,
-		config:           map[string]interface{}{"Project": "p"},
-		exclusions:       ExclusionRepos{},
-		orgs:             []string{"g"},
-		since:            time.Now().Add(-24 * time.Hour),
-		until:            time.Now(),
-		spin:             newSpin1(),
-		emptyRepos:       &empty,
-		archivedRepos:    &archived,
-		excludedProjects: &excl,
-	}
-	branches, total := handleDefaultBranchCase(ctx)
-	if len(branches) != 1 || total != 1 || branches[0].MainBranch != "main" {
-		t.Fatalf("handleDefaultBranchCase (specific project) unexpected: %+v total=%d", branches, total)
-	}
-}
-
-// TestNonDefaultSpecificProjectAllBranches exercises the DefaultBranch=false,
-// single-project/all-branches path and asserts most-active-branch selection.
-func TestNonDefaultSpecificProjectAllBranches(t *testing.T) {
-	_, cleanup := setupTestEnvironment(t, "gl_nondefault_proj_*")
-	defer cleanup()
-	createTestDirectories(t, []string{"Logs"})
-
-	commitCounts := map[string]int{"main": 1, "dev": 3}
-	ts := newFakeGitLabServer(t, func(r *http.Request) (int, any) {
-		switch {
-		case r.URL.Path == apiBranchesListPath:
-			return http.StatusOK, []map[string]any{{"name": "main"}, {"name": "dev"}}
-		case strings.HasPrefix(r.URL.Path, apiCommitsPath):
-			ref := r.URL.Query().Get("ref_name")
-			commits := make([]map[string]any, commitCounts[ref])
-			for i := range commits {
-				commits[i] = map[string]any{"id": fmt.Sprintf("c%d", i)}
-			}
-			return http.StatusOK, commits
-		case r.URL.Path == apiTreePath:
-			return http.StatusOK, []map[string]any{{"id": "1"}}
-		case strings.Contains(r.URL.Path, "g/p"):
-			return http.StatusOK, map[string]any{
-				"id": 10, "name": "p", "path_with_namespace": "g/p",
-				"default_branch": "main", "empty_repo": false, "archived": false,
-			}
-		default:
-			return 0, nil
-		}
-	})
-	defer ts.Close()
-	client := newGitLabClientForServer(t, ts.URL)
-
-	empty, archived, excl := 0, 0, 0
-	ctx := nonDefaultCtx{
-		client:           client,
-		config:           map[string]interface{}{"Project": "p", "Branch": ""},
-		exclusions:       ExclusionRepos{},
-		orgs:             []string{"g"},
-		since:            time.Now().Add(-24 * time.Hour),
-		until:            time.Now(),
-		spin:             newSpin1(),
-		emptyRepos:       &empty,
-		archivedRepos:    &archived,
-		excludedProjects: &excl,
-	}
-	branches, total := nonDefaultSpecificProjectAllBranches(ctx)
-	if len(branches) != 1 || total != 2 || branches[0].MainBranch != "dev" {
-		t.Fatalf("nonDefaultSpecificProjectAllBranches unexpected: %+v total=%d", branches, total)
+	if got, _ := run("no-default", utils.BranchChoice{}); !reflect.DeepEqual(got, map[string]string{"no-default": "master"}) {
+		t.Errorf("one project = %v, want no-default on master", got)
 	}
 }
 
@@ -1130,7 +711,7 @@ func TestRejectedTokenStopsTheListing(t *testing.T) {
 
 	for _, selection := range [][2]string{{"", ""}, {"group", ""}, {"group", "project"}} {
 		_, err := GetRepoGitLabList(map[string]interface{}{
-			"Url": ts.URL, "Baseapi": "api/", "Apiver": "v4", "AccessToken": "bad", "Period": float64(-1),
+			"Url": ts.URL, "Baseapi": "api/", "Apiver": "v4", "AccessToken": "bad",
 			"Organization": selection[0], "Project": selection[1], "Branch": "", "DefaultBranch": true,
 		}, "0")
 		if !errors.Is(err, utils.ErrTokenRejected) {

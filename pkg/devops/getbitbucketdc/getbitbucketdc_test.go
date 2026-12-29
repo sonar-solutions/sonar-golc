@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -76,29 +77,6 @@ func TestIsRepoExcluded(t *testing.T) {
 	}
 	if isRepoExcluded(el, "PROJ/other") {
 		t.Error("expected PROJ/other to not be excluded")
-	}
-}
-
-func TestSummarizeAnalysisResults_ReturnsSameSlice(t *testing.T) {
-	branches := []ProjectBranch{
-		{Org: "org", ProjectKey: "PROJ", RepoSlug: "repo-a", MainBranch: "main", LargestSize: 100},
-		{Org: "org", ProjectKey: "PROJ", RepoSlug: "repo-b", MainBranch: "develop", LargestSize: 500},
-	}
-
-	result := summarizeAnalysisResults(branches, 2)
-
-	if len(result) != 2 {
-		t.Errorf("expected 2 branches returned, got %d", len(result))
-	}
-	if result[0].RepoSlug != "repo-a" || result[1].RepoSlug != "repo-b" {
-		t.Errorf("expected same slice returned, got %v", result)
-	}
-}
-
-func TestSummarizeAnalysisResults_Empty(t *testing.T) {
-	result := summarizeAnalysisResults(nil, 0)
-	if result != nil {
-		t.Errorf("expected nil for empty input, got %v", result)
 	}
 }
 
@@ -204,118 +182,54 @@ func TestFetchAllBranches_Pagination(t *testing.T) {
 	}
 }
 
-func TestGetDefaultBranch(t *testing.T) {
-	response := BranchesResponse{
-		IsLastPage: true,
-		Values: []Branch{
-			{Name: "develop", IsDefault: false},
-			{Name: "main", IsDefault: true},
-		},
-	}
-
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		json.NewEncoder(w).Encode(response)
-	}))
-	defer ts.Close()
-
-	// url1 must contain a query parameter so that &start=N can be appended.
-	branch, err := getDefaultBranch(ts.URL+"/branches?limit=100", "token")
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if branch == nil {
-		t.Fatal("expected non-nil branch")
-	}
-	if branch.Name != "main" {
-		t.Errorf("expected main, got %q", branch.Name)
-	}
+// branchCases is what to count in the repositories of the branch tests, for each choice.
+var branchCases = map[string]struct {
+	choice utils.BranchChoice
+	want   map[string]string
+}{
+	"default branch": {utils.BranchChoice{},
+		map[string]string{"usual": "main", "no-branch": "trunk", "no-default": "master"}},
+	"named, or the default": {utils.BranchChoice{Name: "release/1"},
+		map[string]string{"usual": "release/1", "no-branch": "trunk", "no-default": "master"}},
+	"named, or skipped": {utils.BranchChoice{Name: "release/1", SkipMissing: true},
+		map[string]string{"usual": "release/1"}},
 }
 
-func TestGetDefaultBranch_NotFound(t *testing.T) {
-	response := BranchesResponse{
-		IsLastPage: true,
-		Values:     []Branch{{Name: "develop", IsDefault: false}},
+// TestPickBranches covers every way a repository can answer the question of which branch to
+// count. "release/1" used to be matched by "release/1-old" too.
+func TestPickBranches(t *testing.T) {
+	answers := map[string]string{
+		"usual":      `{"isLastPage":true,"values":[{"displayId":"release/1-old"},{"displayId":"release/1"},{"displayId":"main","isDefault":true}]}`,
+		"no-branch":  `{"isLastPage":true,"values":[{"displayId":"release/1-old"},{"displayId":"trunk","isDefault":true}]}`,
+		"no-default": `{"isLastPage":true,"values":[{"displayId":"dev"},{"displayId":"master"}]}`,
+		"empty":      `{"isLastPage":true,"values":[]}`,
 	}
-
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		json.NewEncoder(w).Encode(response)
-	}))
-	defer ts.Close()
-
-	_, err := getDefaultBranch(ts.URL+"/branches?limit=100", "token")
-	if err == nil {
-		t.Error("expected error when no default branch found")
-	}
-}
-
-func TestGetDefaultBranch_Pagination(t *testing.T) {
-	var tsURL string
-
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		start := r.URL.Query().Get("start")
-		if start == "1" {
-			json.NewEncoder(w).Encode(BranchesResponse{
-				IsLastPage: true,
-				Values:     []Branch{{Name: "main", IsDefault: true}},
-			})
-		} else {
-			json.NewEncoder(w).Encode(BranchesResponse{
-				IsLastPage:    false,
-				NextPageStart: 1,
-				Values:        []Branch{{Name: "develop", IsDefault: false}},
-			})
+		slug := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/projects/PRJ/repos/"), "/branches")
+		answer, ok := answers[slug]
+		if !ok {
+			w.WriteHeader(http.StatusForbidden)
+			answer = `{"errors":[{"message":"You are not permitted to access this resource"}]}`
 		}
-		_ = tsURL
-	}))
-	tsURL = ts.URL
-	defer ts.Close()
-
-	branch, err := getDefaultBranch(fmt.Sprintf("%s/branches?limit=100", ts.URL), "token")
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if branch.Name != "main" {
-		t.Errorf("expected main, got %q", branch.Name)
-	}
-}
-
-func TestIfExistBranches(t *testing.T) {
-	response := BranchResponse{
-		IsLastPage: true,
-		Values:     []Branch{{Name: "feature-x"}},
-	}
-
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		json.NewEncoder(w).Encode(response)
+		fmt.Fprint(w, answer)
 	}))
 	defer ts.Close()
 
-	result, err := ifExistBranches(ts.URL+"/branches", "token")
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
+	var repos []Repo
+	for _, slug := range []string{"usual", "no-branch", "no-default", "empty", "refused"} {
+		repos = append(repos, Repo{Slug: slug, Name: slug})
 	}
-	if len(result) != 1 || result[0].Name != "feature-x" {
-		t.Errorf("expected [feature-x], got %v", result)
-	}
-}
-
-func TestIfExistBranches_APIError(t *testing.T) {
-	errorResp := map[string]interface{}{
-		"type": "error",
-		"error": map[string]string{
-			"message": "branch not found",
-		},
-	}
-
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusNotFound)
-		json.NewEncoder(w).Encode(errorResp)
-	}))
-	defer ts.Close()
-
-	_, err := ifExistBranches(ts.URL+"/branches", "token")
-	if err == nil {
-		t.Error("expected error for API error response")
+	for name, tc := range branchCases {
+		t.Run(name, func(t *testing.T) {
+			picked, empty := pickBranches("PRJ", repos, "org", branchAPI{url: ts.URL, token: "token"}, tc.choice)
+			got := map[string]string{}
+			for _, branch := range picked {
+				got[branch.RepoSlug] = branch.MainBranch
+			}
+			if !reflect.DeepEqual(got, tc.want) || empty != 1 {
+				t.Errorf("pickBranches() = %v and %d empty, want %v and 1", got, empty, tc.want)
+			}
+		})
 	}
 }
 
@@ -446,6 +360,36 @@ func TestFetchAllProjects_Pagination(t *testing.T) {
 // newTestSpinner returns a spinner suitable for tests (never started visibly).
 func newTestSpinner() *spinner.Spinner {
 	return spinner.New(spinner.CharSets[35], 100*time.Millisecond)
+}
+
+// TestReportsWhatCouldNotBeRead checks that a refused project and a mistyped repository are
+// recorded for the reports.
+func TestReportsWhatCouldNotBeRead(t *testing.T) {
+	utils.PersistScanSummary(t.TempDir(), utils.ScanSummary{}, utils.BranchChoice{}) // forget what earlier tests recorded
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/PROJ/repos/web" {
+			fmt.Fprint(w, `{"slug":"web","name":"web","project":{"key":"PROJ"}}`)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer ts.Close()
+
+	el := &utils.ExclusionList{Projects: map[string]bool{}, Repos: map[string]bool{}}
+	config := map[string]interface{}{"Project": "PROJ", "Repos": "web, typo", "AccessToken": "token"}
+	if _, repos, err := determineProjectsAndRepos(config, el, ts.URL, newTestSpinner()); err != nil || len(repos) != 1 {
+		t.Fatalf("repos = %v, err = %v, want web only", repos, err)
+	}
+	GetReposProject([]Project{{Key: "SECRET"}}, ParamsReposProjectDC{URL: ts.URL + "/", BitbucketURLBase: ts.URL + "/", Spin: newTestSpinner()}, el)
+
+	base := t.TempDir()
+	utils.PersistScanSummary(base, utils.ScanSummary{}, utils.BranchChoice{})
+	if failed := utils.LoadSkippedRepos(base); len(failed) != 1 || failed[0].RepoSlug != "typo" {
+		t.Errorf("failed = %+v, want the mistyped repository", failed)
+	}
+	if got := utils.LoadScanSummary(base).Unlisted; len(got) != 1 || got[0].Kind != "project" || got[0].Name != "SECRET" {
+		t.Errorf("unlisted = %+v, want the refused project", got)
+	}
 }
 
 func TestDetermineProjectsAndRepos_CommaSeparatedDedup(t *testing.T) {

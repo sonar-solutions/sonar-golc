@@ -34,6 +34,10 @@
       .field input, .field select, .folder input { display:block; width:100%; margin:5px 0 4px; padding:8px 10px; border:1px solid var(--border); border-radius:6px; background:#fff; color:inherit; font:inherit; height:39px; }
       .field input[aria-invalid=true] { border-color:#b3261e; }
       .field .error { color:#b3261e; }
+      .missing-branch { margin:8px 0 0; padding:0; border:0; font-size:13px; }
+      .missing-branch legend { padding:0; color:var(--muted); }
+      .missing-branch label { display:flex; align-items:center; gap:7px; width:fit-content; margin-top:6px; }
+      .field .missing-branch input { width:auto; height:auto; margin:0; }
       ::placeholder { color:#6b7a89; opacity:1; }
       .check { display:flex; align-items:center; gap:9px; font-size:13px; margin-top:12px; width:fit-content; }
       .folders { margin-top:18px; max-width:820px; }
@@ -269,6 +273,16 @@
           </section>
         </div>
 
+        <section class="card" id="unlisted" hidden>
+          <header><h2 id="unlistedTitle">Could not be listed</h2><span class="muted small">Their repositories are not in the total</span></header>
+          <div class="scroll">
+            <table>
+              <thead><tr><th>Name</th><th>Reason</th></tr></thead>
+              <tbody id="unlistedList"></tbody>
+            </table>
+          </div>
+        </section>
+
         <section class="card" id="skipped" hidden>
           <header><h2 id="skippedTitle">Could not be analyzed</h2><span class="muted small">Not in the total</span></header>
           <div class="scroll">
@@ -498,21 +512,34 @@
         return input;
       }
 
-      const BRANCH_DEFAULT = 'default', BRANCH_ACTIVE = 'active', BRANCH_NAMED = 'named';
+      const BRANCH_DEFAULT = 'default', BRANCH_NAMED = 'named';
 
       function branchField(config) {
-        let current = BRANCH_DEFAULT;
-        if (config.DefaultBranch === false) current = config.Branch ? BRANCH_NAMED : BRANCH_ACTIVE;
+        const current = config.DefaultBranch === false && config.Branch ? BRANCH_NAMED : BRANCH_DEFAULT;
         const select = el('select', null,
-          ...[[BRANCH_DEFAULT, 'Default branch'], [BRANCH_ACTIVE, 'Most recently active branch'], [BRANCH_NAMED, 'A branch you name']]
+          ...[[BRANCH_DEFAULT, 'Default branch'], [BRANCH_NAMED, 'A branch you name']]
             .map(([key, label]) => el('option', {value:key, selected:key === current}, label)));
         const name = el('input', {type:'text', id:'f-Branch', value:config.Branch || '', placeholder:'develop', spellcheck:false, 'aria-label':'Branch name'});
-        const sync = () => { name.hidden = select.value !== BRANCH_NAMED; name.required = !name.hidden; };
+        const missing = missingBranchChoice(config.SkipMissingBranch === true);
+        const sync = () => {
+          const named = select.value === BRANCH_NAMED;
+          name.hidden = missing.hidden = !named;
+          name.required = named;
+        };
         select.addEventListener('change', () => { sync(); if (!name.hidden) name.focus(); });
         sync();
         const node = field({id:'BranchChoice', label:'Branch'}, select);
-        node.append(name);
+        node.append(name, missing);
         return node;
+      }
+
+      // What to do with a repository that does not have the branch the user names.
+      function missingBranchChoice(skip) {
+        const option = (value, label) => el('label', null, el('input', {type:'radio', name:'MissingBranch', value, checked:(value === 'skip') === skip}), ' ' + label);
+        return el('fieldset', {className:'missing-branch'},
+          el('legend', null, 'If a repository doesn’t have this branch'),
+          option('default', 'Count its default branch'),
+          option('skip', 'Skip the repository'));
       }
 
       function groupRow(group, leftOut) {
@@ -613,6 +640,7 @@
         const branch = value('BranchChoice');
         config.DefaultBranch = branch === BRANCH_DEFAULT;
         config.Branch = branch === BRANCH_NAMED ? value('Branch') : '';
+        config.SkipMissingBranch = branch === BRANCH_NAMED && document.querySelector('input[name=MissingBranch]:checked').value === 'skip';
         config.Repos = value('Repos');
         config.Project = value('Project');
         config.Org = !byId('personal').checked;
@@ -669,7 +697,7 @@
         byId('settings').hidden = !isScan;
         byId('logCard').hidden = !isScan;
         byId('debugLog').hidden = name === 'run';
-        byId('skipped').hidden = true;
+        byId('skipped').hidden = byId('unlisted').hidden = true;
         byId('stopScan').hidden = name !== 'run';
         byId('newScan').hidden = name !== 'done' && name !== 'failed';
         if (name !== screen) {
@@ -716,7 +744,8 @@
         const others = [...config.FolderKeywords || [], ...config.FileNamePatterns || [], ...config.ExtExclusion || []].filter(name => !known.has(name));
         const leftOut = [...names, ...others].join(', ');
         const organization = platform.fields.find(({id}) => id === 'Organization' || id === 'Workspace');
-        const branch = config.DefaultBranch ? 'Default branch' : (config.Branch || 'Most recently active branch');
+        const missing = config.SkipMissingBranch ? 'repositories without it are skipped' : 'or the default branch where it doesn’t exist';
+        const branch = config.DefaultBranch || !config.Branch ? 'Default branch' : config.Branch + ', ' + missing;
         const rows = [
           ['Platform', platform.name],
           [organization.label, config.Organization || 'All'],
@@ -896,6 +925,7 @@
         if (status.phase === 'complete') showDone(status, summary);
         else showFailed(status);
         showSkipped(summary.skipped || []);
+        showUnlisted(summary.unlisted || []);
       }
 
       function showDone(status, summary) {
@@ -922,6 +952,15 @@
         byId('skippedTitle').textContent = 'Could not be analyzed: ' + repos.length + (repos.length === 1 ? ' repository' : ' repositories');
         byId('skippedList').replaceChildren(...repos.map(repo => el('tr', null,
           el('td', null, repo.RepoSlug), el('td', {className:'muted'}, repo.Branch), el('td', null, el('code', null, repo.Reason)))));
+      }
+
+      // Projects or groups whose repositories are unknown, so the total misses them all.
+      function showUnlisted(sources) {
+        byId('unlisted').hidden = sources.length === 0;
+        if (sources.length === 0) return;
+        byId('unlistedTitle').textContent = 'Could not be listed: ' + sources.length + ' ' + sources[0].Kind + (sources.length === 1 ? '' : 's');
+        byId('unlistedList').replaceChildren(...sources.map(source => el('tr', null,
+          el('td', null, source.Name), el('td', null, el('code', null, source.Reason)))));
       }
 
       // The dashboard runs beside this page, so open it on the host this page came

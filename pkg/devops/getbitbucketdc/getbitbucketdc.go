@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"os"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/SonarSource-Demos/sonar-golc/pkg/utils"
@@ -16,11 +15,10 @@ import (
 )
 
 type ProjectBranch struct {
-	Org         string
-	ProjectKey  string
-	RepoSlug    string
-	MainBranch  string
-	LargestSize int
+	Org        string
+	ProjectKey string
+	RepoSlug   string
+	MainBranch string
 }
 
 type RepositoryData struct {
@@ -104,9 +102,8 @@ type ParamsReposDC struct {
 	AccessToken      string
 	BitbucketURLBase string
 	ExclusionList    *utils.ExclusionList
-	Branch           string
+	Choice           utils.BranchChoice
 	Spin             *spinner.Spinner
-	DefaultB         bool
 	Org              string
 }
 
@@ -127,15 +124,6 @@ type Branch struct {
 	IsDefault       bool   `json:"isDefault"`
 }
 
-type BranchesResponse struct {
-	Size          int      `json:"size"`
-	Limit         int      `json:"limit"`
-	IsLastPage    bool     `json:"isLastPage"`
-	Values        []Branch `json:"values"`
-	Start         int      `json:"start"`
-	NextPageStart int      `json:"nextPageStart"`
-}
-
 // ErrorResponse is the body Bitbucket Data Center sends with an error status.
 type ErrorResponse struct {
 	Errors []ErrorDetail `json:"errors"`
@@ -143,34 +131,6 @@ type ErrorResponse struct {
 
 type ErrorDetail struct {
 	Message string `json:"message"`
-}
-
-type FileResponse struct {
-	Path          Path     `json:"path"`
-	Revision      string   `json:"revision"`
-	Children      Children `json:"children"`
-	Start         int      `json:"start"`
-	IsLastPage    bool     `json:"isLastPage"`
-	NextPageStart int      `json:"nextPageStart"`
-}
-
-type Path struct {
-	Components []string `json:"components"`
-	Name       string   `json:"name"`
-	ToString   string   `json:"toString"`
-}
-
-type Children struct {
-	Size   int    `json:"size"`
-	Limit  int    `json:"limit"`
-	Values []File `json:"values"`
-}
-
-type File struct {
-	Path      Path   `json:"path"`
-	ContentID string `json:"contentId"`
-	Type      string `json:"type"`
-	Size      int    `json:"size"`
 }
 
 type ExclusionList struct {
@@ -188,36 +148,20 @@ type ParamsReposProjectDC struct {
 	NBRepos          int
 	ExclusionList    *utils.ExclusionList
 	Spin             *spinner.Spinner
-	Branch           string
-	DefaultB         bool
+	Choice           utils.BranchChoice
 	Org              string
-}
-
-type FetchParams struct {
-	ProjectKey       string
-	RepoSlug         string
-	BranchName       string
-	AccessToken      string
-	BitbucketURLBase string
-	ApiVer           string
-	Components       []string
 }
 
 const tokenOpt = "Bearer "
 
-var ErrEmptyRepo = errors.New("repository is empty")
-
-func GetReposProject(projects []Project, parms ParamsReposProjectDC, bitbucketURLBase string, nbRepos int, exclusionList *utils.ExclusionList) ([]ProjectBranch, int, int) {
+func GetReposProject(projects []Project, parms ParamsReposProjectDC, exclusionList *utils.ExclusionList) ([]ProjectBranch, int) {
 	var importantBranches []ProjectBranch
+	nbRepos := 0
 	emptyRepo := 0
 	archivedRepo := 0
 	excludedRepo := 0
 	result := AnalysisResult{}
 	loggers := utils.SharedLogger()
-
-	spin1 := spinner.New(spinner.CharSets[35], 100*time.Millisecond)
-	spin1.Prefix = "Get Projects... "
-	spin1.Color("green", "bold")
 
 	parms.Spin.Start()
 	parms.Spin.FinalMSG = fmt.Sprintf("\n✅ The number of project(s) to analyze is %d\n\n", len(projects))
@@ -230,7 +174,7 @@ func GetReposProject(projects []Project, parms ParamsReposProjectDC, bitbucketUR
 
 		repos, archivedCount, excludedCount, err := fetchAllRepos(urlrepos, parms.AccessToken, exclusionList)
 		if err != nil {
-			loggers.Errorf("\r❌ Get Repos for each Project:%v", err)
+			utils.RecordUnlisted("project", project.Key, err)
 			continue
 		}
 		archivedRepo += archivedCount
@@ -239,17 +183,10 @@ func GetReposProject(projects []Project, parms ParamsReposProjectDC, bitbucketUR
 		nbRepos += len(repos)
 		loggers.Infof("\t  ✅ The number of Repo(s) found is: %d", len(repos))
 
-		for _, repo := range repos {
-			loggers.Debugf("→ repo %s/%s: analyzing", project.Key, repo.Name)
-			if err := processRepo(project.Key, repo, parms, bitbucketURLBase, spin1, &importantBranches); err != nil {
-				if err == ErrEmptyRepo {
-					emptyRepo++
-					utils.RecordNotCounted(utils.NotCountedEmpty, project.Key, repo.Slug, time.Time{})
-				} else {
-					loggers.Errorf("❌ Error processing repo %s: %v\n", repo.Name, err)
-				}
-			}
-		}
+		api := branchAPI{url: parms.URL + parms.BaseAPI + parms.APIVersion, token: parms.AccessToken}
+		picked, empty := pickBranches(project.Key, repos, parms.Org, api, parms.Choice)
+		importantBranches = append(importantBranches, picked...)
+		emptyRepo += empty
 	}
 
 	result.NumProjects = len(projects)
@@ -258,165 +195,70 @@ func GetReposProject(projects []Project, parms ParamsReposProjectDC, bitbucketUR
 
 	if err := saveAnalysisResult1("Results/config/analysis_result_bitbucket_dc.json", result); err != nil {
 		loggers.Errorf("❌ Error creating Analysis file:%v", err)
-		return importantBranches, nbRepos, emptyRepo
+		return importantBranches, emptyRepo
 	}
 
 	// Persist the per-run repository breakdown for the ResultsAll page and the
-	// global PDF report. nbRepos counts the non-archived, non-excluded repos found,
-	// so the analyzed count is that minus the empty ones.
-	utils.PersistScanSummary("Results", utils.NewScanSummary("bitbucketdc", nbRepos-emptyRepo, archivedRepo, emptyRepo, excludedRepo, 0))
+	// global PDF report.
+	utils.PersistScanSummary("Results", utils.NewScanSummary("bitbucketdc", len(importantBranches), archivedRepo, emptyRepo, excludedRepo, 0), parms.Choice)
 
-	return importantBranches, nbRepos, emptyRepo
+	return importantBranches, emptyRepo
 }
 
-func processRepo(projectKey string, repo Repo, parms ParamsReposProjectDC, bitbucketURLBase string, spin1 *spinner.Spinner, importantBranches *[]ProjectBranch) error {
+// branchAPI is where to ask for branches, and with which token.
+type branchAPI struct{ url, token string }
 
-	loggers := utils.SharedLogger()
-	isEmpty, err := isRepositoryEmpty(projectKey, repo.Slug, parms.AccessToken, bitbucketURLBase, parms.APIVersion)
-	if err != nil {
-		return fmt.Errorf("testing if repo is empty %s: %w", repo.Name, err)
+// pickBranches chooses the branch to count in each repository of a project. It also returns
+// how many of them are empty.
+func pickBranches(project string, repos []Repo, org string, api branchAPI, choice utils.BranchChoice) ([]ProjectBranch, int) {
+	var picked []ProjectBranch
+	empty := 0
+	for _, repo := range repos {
+		branch, err := pickBranch(project, repo, api, choice)
+		if errors.Is(err, utils.ErrNoBranches) {
+			empty++
+		}
+		if err != nil {
+			continue
+		}
+		utils.SharedLogger().Infof("\t   ✅ Repo: <%s> - Branch: <%s>", repo.Slug, branch)
+		picked = append(picked, ProjectBranch{Org: org, ProjectKey: project, RepoSlug: repo.Slug, MainBranch: branch})
 	}
-
-	if isEmpty {
-		loggers.Warningf("❌ Repo is empty:%s", repo.Name)
-		return ErrEmptyRepo
-	}
-
-	branches, err := getBranches1(projectKey, repo, parms)
-	if err != nil {
-		return err
-	}
-
-	if len(branches) == 0 {
-		loggers.Warningf("❗️ No branches found for repository %s\n", repo.Slug)
-		return nil
-	}
-
-	loggers.Infof("\t   ✅ Repo: <%s> - Number of branches: %d", repo.Name, len(branches))
-
-	largestRepoSize, largestRepoBranch, err := findLargestBranch1(projectKey, repo.Slug, branches, parms, spin1)
-	if err != nil {
-		return err
-	}
-
-	loggers.Infof("\t     ✅ The largest branch of the repo is <%s> of size : %s", largestRepoBranch, utils.FormatSize(int64(largestRepoSize)))
-
-	*importantBranches = append(*importantBranches, ProjectBranch{
-		Org:         parms.Org,
-		ProjectKey:  projectKey,
-		RepoSlug:    repo.Slug,
-		MainBranch:  largestRepoBranch,
-		LargestSize: largestRepoSize,
-	})
-
-	return nil
+	return picked, empty
 }
 
-func getDefaultBranch(url1, accessToken string) (*Branch, error) {
-	var allBranches []Branch
-	start := 0
-
-	for {
-
-		url := fmt.Sprintf("%s&start=%d", url1, start)
-
-		req, err := http.NewRequest("GET", url, nil)
-		if err != nil {
-			return nil, err
-		}
-
-		req.Header.Set("Authorization", tokenOpt+accessToken)
-
-		resp, err := utils.HTTPClient.Do(req)
-		if err != nil {
-			return nil, err
-		}
-
-		if resp.StatusCode != http.StatusOK {
-			resp.Body.Close()
-			return nil, fmt.Errorf("❌ failed to get branches: %s", resp.Status)
-		}
-
-		var branchesRes BranchesResponse
-		err = json.NewDecoder(resp.Body).Decode(&branchesRes)
-		resp.Body.Close()
-		if err != nil {
-			return nil, err
-		}
-
-		allBranches = append(allBranches, branchesRes.Values...)
-
-		if branchesRes.IsLastPage {
-			break
-		}
-
-		start = branchesRes.NextPageStart
+// pickBranch chooses the branch to count in a repository. The listing says everything there
+// is to know: which branches there are, whether one is the default, and that a repository
+// without any is empty.
+func pickBranch(project string, repo Repo, api branchAPI, choice utils.BranchChoice) (string, error) {
+	ref := utils.RepoRef{Org: project, Name: repo.Slug}
+	branches, err := fetchAllBranches(fmt.Sprintf("%s/projects/%s/repos/%s/branches", api.url, project, repo.Slug), api.token)
+	if err != nil {
+		return "", utils.RecordUnreadable(ref, choice.Name, err)
 	}
 
-	for _, branch := range allBranches {
+	var list utils.BranchList
+	for _, branch := range branches {
+		list.Names = append(list.Names, branch.Name)
 		if branch.IsDefault {
-			return &branch, nil
+			list.Default = branch.Name
 		}
 	}
-
-	return nil, fmt.Errorf("❌ default branch not found")
+	return choice.Pick(ref, list)
 }
 
-func GetRepos(project string, repos []Repo, parms ParamsReposDC, bitbucketURLBase string, exclusionList *utils.ExclusionList) ([]ProjectBranch, int, int) {
-	var largestRepoSize int
-	var largestRepoBranch string
-	var importantBranches []ProjectBranch
-	var branches []Branch
+func GetRepos(project string, repos []Repo, parms ParamsReposDC) ([]ProjectBranch, int) {
 	loggers := utils.SharedLogger()
-	emptyRepo := 0
-	nbRepos := 1
 	result := AnalysisResult{}
 
 	fmt.Printf("\n")
 	loggers.Infof("🟢 Analyse Project: %s ", project)
 
-	for _, repo := range repos {
-		isEmpty, err := isRepositoryEmpty(project, repo.Slug, parms.AccessToken, bitbucketURLBase, parms.APIVersion)
-		if err != nil {
-			logAndExit(fmt.Sprintf("❌ Error when testing if repo is empty %s: %v\n", repo.Name, err), parms.Spin)
-		}
-
-		if isEmpty {
-			fmt.Println("❌ Repo is empty:", repo.Name)
-			emptyRepo++
-			utils.RecordNotCounted(utils.NotCountedEmpty, project, repo.Slug, time.Time{})
-			continue
-		}
-
-		branches, err = getBranches(project, repo.Slug, parms)
-		if err != nil {
-			logAndExit(fmt.Sprintf("❌ Error when retrieving branches for repo %s: %v\n", repo.Name, err), parms.Spin)
-		}
-
-		fmt.Printf("\n\t   ✅ Repo: <%s> - Number of branches: %d\n", repo.Name, len(branches))
-
-		if len(branches) == 0 {
-			fmt.Printf("❗️ No branches found for repository %s\n", repo.Slug)
-			continue
-		}
-
-		largestRepoSize, largestRepoBranch, err = findLargestBranch(project, repo.Slug, branches, parms)
-		if err != nil {
-			logAndExit(fmt.Sprintf("❌ Error retrieving branch size: %v\n", err), parms.Spin)
-		}
-
-		fmt.Printf("\t     ✅ The largest branch of the repo is <%s> of size : %s\n", largestRepoBranch, utils.FormatSize(int64(largestRepoSize)))
-		importantBranches = append(importantBranches, ProjectBranch{
-			Org:         parms.Org,
-			ProjectKey:  project,
-			RepoSlug:    repo.Slug,
-			MainBranch:  largestRepoBranch,
-			LargestSize: largestRepoSize,
-		})
-	}
+	api := branchAPI{url: parms.URL + parms.BaseAPI + parms.APIVersion, token: parms.AccessToken}
+	importantBranches, emptyRepo := pickBranches(project, repos, parms.Org, api, parms.Choice)
 
 	result.NumProjects = 1
-	result.NumRepositories = nbRepos
+	result.NumRepositories = len(repos)
 	result.ProjectBranches = importantBranches
 
 	if err := saveAnalysisResult(result); err != nil {
@@ -426,9 +268,9 @@ func GetRepos(project string, repos []Repo, parms ParamsReposDC, bitbucketURLBas
 	// Persist the scan summary for the explicitly-requested repos. Archived and
 	// excluded repos are filtered out before this point, so only the analyzed and
 	// empty counts are meaningful here.
-	utils.PersistScanSummary("Results", utils.NewScanSummary("bitbucketdc", len(importantBranches), 0, emptyRepo, 0, 0))
+	utils.PersistScanSummary("Results", utils.NewScanSummary("bitbucketdc", len(importantBranches), 0, emptyRepo, 0, 0), parms.Choice)
 
-	return importantBranches, nbRepos, emptyRepo
+	return importantBranches, emptyRepo
 }
 
 func logAndExit(message string, spin *spinner.Spinner) {
@@ -438,121 +280,6 @@ func logAndExit(message string, spin *spinner.Spinner) {
 		spin.Stop()
 	}
 	os.Exit(1)
-}
-
-func getBranches(project, repoSlug string, parms ParamsReposDC) ([]Branch, error) {
-	var branches []Branch
-	var err error
-
-	if parms.DefaultB {
-		urlbr := fmt.Sprintf("%s%s%s/projects/%s/repos/%s/branches?limit=100", parms.URL, parms.BaseAPI, parms.APIVersion, project, repoSlug)
-		defaultBranch, err := getDefaultBranch(urlbr, parms.AccessToken)
-		if err != nil {
-			return nil, err
-		}
-		branches = append(branches, *defaultBranch)
-
-	} else if len(parms.Branch) == 0 {
-		urlrepos := fmt.Sprintf("%s%s%s/projects/%s/repos/%s/branches", parms.URL, parms.BaseAPI, parms.APIVersion, project, repoSlug)
-		branches, err = fetchAllBranches(urlrepos, parms.AccessToken)
-	} else {
-		urlrepos := fmt.Sprintf("%s%s%s/projects/%s/repos/%s/branches?filterText=%s", parms.URL, parms.BaseAPI, parms.APIVersion, project, repoSlug, parms.Branch)
-		branches, err = ifExistBranches(urlrepos, parms.AccessToken)
-	}
-	return branches, err
-}
-
-func getBranches1(projectKey string, repo Repo, parms ParamsReposProjectDC) ([]Branch, error) {
-	var branches []Branch
-	var err error
-	loggers := utils.SharedLogger()
-
-	if parms.DefaultB {
-		urlbr := fmt.Sprintf("%s%s%s/projects/%s/repos/%s/branches?limit=100", parms.URL, parms.BaseAPI, parms.APIVersion, projectKey, repo.Slug)
-		defaultBranch, err := getDefaultBranch(urlbr, parms.AccessToken)
-		if err != nil {
-			return nil, fmt.Errorf("fetching default branch: %w", err)
-		}
-		branches = append(branches, *defaultBranch)
-	} else if len(parms.Branch) == 0 {
-		urlrepos := fmt.Sprintf("%s%s%s/projects/%s/repos/%s/branches", parms.URL, parms.BaseAPI, parms.APIVersion, projectKey, repo.Slug)
-		branches, err = fetchAllBranches(urlrepos, parms.AccessToken)
-	} else {
-		urlrepos := fmt.Sprintf("%s%s%s/projects/%s/repos/%s/branches?filterText=%s", parms.URL, parms.BaseAPI, parms.APIVersion, projectKey, repo.Slug, parms.Branch)
-		branches, err = ifExistBranches(urlrepos, parms.AccessToken)
-		if err != nil || len(branches) == 0 {
-			loggers.Warnf("❗️ The branch <%s> for repository %s not exist - check your <config.json> file\n", parms.Branch, repo.Slug)
-			return nil, nil
-		}
-	}
-
-	return branches, err
-}
-
-func findLargestBranch(project, repoSlug string, branches []Branch, parms ParamsReposDC) (int, string, error) {
-	var largestRepoSize int
-	var largestRepoBranch string
-	loggers := utils.SharedLogger()
-
-	for _, branch := range branches {
-		parms.Spin.Prefix = fmt.Sprintf("\t   Analysis branch <%s> size...", branch.Name)
-		parms.Spin.Start()
-
-		Fetchparams := FetchParams{
-			ProjectKey:       project,
-			RepoSlug:         repoSlug,
-			BranchName:       branch.Name,
-			AccessToken:      parms.AccessToken,
-			BitbucketURLBase: parms.URL,
-			ApiVer:           parms.APIVersion,
-		}
-
-		size, err := fetchBranchSize(Fetchparams)
-		parms.Spin.Stop()
-		if err != nil {
-			loggers.Errorf("❌ Error retrieving branch size:%v", err)
-			continue
-		}
-
-		if size > largestRepoSize {
-			largestRepoSize = size
-			largestRepoBranch = branch.Name
-		}
-	}
-
-	return largestRepoSize, largestRepoBranch, nil
-}
-
-func findLargestBranch1(projectKey, repoSlug string, branches []Branch, parms ParamsReposProjectDC, spin1 *spinner.Spinner) (int, string, error) {
-	var largestRepoSize int
-	var largestRepoBranch string
-
-	for _, branch := range branches {
-		spin1.Prefix = fmt.Sprintf("\t   Analysis branch <%s> size...", branch.Name)
-		spin1.Start()
-
-		Fetchparams := FetchParams{
-			ProjectKey:       projectKey,
-			RepoSlug:         repoSlug,
-			BranchName:       branch.Name,
-			AccessToken:      parms.AccessToken,
-			BitbucketURLBase: parms.URL,
-			ApiVer:           parms.APIVersion,
-		}
-
-		size, err := fetchBranchSize(Fetchparams)
-		spin1.Stop()
-		if err != nil {
-			return 0, "", fmt.Errorf("retrieving branch size: %w", err)
-		}
-
-		if size > largestRepoSize {
-			largestRepoSize = size
-			largestRepoBranch = branch.Name
-		}
-	}
-
-	return largestRepoSize, largestRepoBranch, nil
 }
 
 func saveAnalysisResult(result AnalysisResult) error {
@@ -581,7 +308,7 @@ func GetProjectBitbucketList(platformConfig map[string]interface{}, exclusionFil
 	var importantBranches []ProjectBranch
 	var exclusionList *utils.ExclusionList
 	var err error
-	var nbRepos int
+	var emptyRepos int
 	loggers := utils.SharedLogger()
 
 	bitbucketURLBase := utils.ServerURL(platformConfig["Url"].(string))
@@ -616,11 +343,10 @@ func GetProjectBitbucketList(platformConfig map[string]interface{}, exclusionFil
 			BitbucketURLBase: bitbucketURLBase,
 			ExclusionList:    exclusionList,
 			Spin:             spin,
-			Branch:           platformConfig["Branch"].(string),
-			DefaultB:         platformConfig["DefaultBranch"].(bool),
+			Choice:           utils.BranchChoiceFromConfig(platformConfig),
 			Org:              platformConfig["Organization"].(string),
 		}
-		importantBranches, nbRepos, _ = GetReposProject(projects, parms, bitbucketURLBase, nbRepos, exclusionList)
+		importantBranches, emptyRepos = GetReposProject(projects, parms, exclusionList)
 	} else {
 		parms := ParamsReposDC{
 			Projects:         platformConfig["Project"].(string),
@@ -630,17 +356,16 @@ func GetProjectBitbucketList(platformConfig map[string]interface{}, exclusionFil
 			AccessToken:      platformConfig["AccessToken"].(string),
 			BitbucketURLBase: bitbucketURLBase,
 			ExclusionList:    exclusionList,
-			Branch:           platformConfig["Branch"].(string),
+			Choice:           utils.BranchChoiceFromConfig(platformConfig),
 			Spin:             spin,
-			DefaultB:         platformConfig["DefaultBranch"].(bool),
 			Org:              platformConfig["Organization"].(string),
 		}
-		importantBranches, nbRepos, _ = GetRepos(platformConfig["Project"].(string), repos, parms, bitbucketURLBase, exclusionList)
+		importantBranches, emptyRepos = GetRepos(platformConfig["Project"].(string), repos, parms)
 
 	}
 
-	// Summarize Analysis Results
-	return summarizeAnalysisResults(importantBranches, nbRepos), nil
+	logSummary(len(importantBranches), emptyRepos)
+	return importantBranches, nil
 }
 
 func loadOrCreateExclusionList(exclusionFile string) (*utils.ExclusionList, error) {
@@ -698,7 +423,7 @@ func determineProjectsAndRepos(platformConfig map[string]interface{}, exclusionL
 				return nil, nil, ferr
 			}
 			if ferr != nil {
-				loggers.Errorf("❌ Error fetching repository <%s/%s>: %v — skipping", project, repoName, ferr)
+				utils.RecordFailedRepo(utils.RepoRef{Org: project, Name: repoName}, "", ferr)
 				continue
 			}
 			repos = append(repos, oneRepo...)
@@ -720,69 +445,10 @@ func determineProjectsAndRepos(platformConfig map[string]interface{}, exclusionL
 	return projects, repos, nil
 }
 
-func summarizeAnalysisResults(importantBranches []ProjectBranch, nbRepos int) []ProjectBranch {
-	var totalSize, largestRepoSize int
-	var largestRepoProject, largestRepoBranch, largestRepo string
+func logSummary(analyzed, empty int) {
 	loggers := utils.SharedLogger()
-
-	for _, branch := range importantBranches {
-		if branch.LargestSize > largestRepoSize {
-			largestRepoSize = branch.LargestSize
-			largestRepoBranch = branch.MainBranch
-			largestRepoProject = branch.ProjectKey
-			largestRepo = branch.RepoSlug
-		}
-		totalSize += branch.LargestSize
-	}
-
-	totalSizeMB := utils.FormatSize(int64(totalSize))
-	largestRepoSizeMB := utils.FormatSize(int64(largestRepoSize))
-
 	fmt.Print("\n")
-	loggers.Infof("✅ The largest repo is <%s> in the project <%s> with the branch <%s> and a size of %s", largestRepo, largestRepoProject, largestRepoBranch, largestRepoSizeMB)
-	loggers.Infof("✅ Total size of your organization's repositories: %s", totalSizeMB)
-	loggers.Infof("✅ Total repositories analyzed: %d - Find empty : %d\n", nbRepos, len(importantBranches)-nbRepos)
-
-	return importantBranches
-}
-
-func ifExistBranches(repoURL, accessToken string) ([]Branch, error) {
-
-	req, err := http.NewRequest("GET", repoURL, nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Authorization", tokenOpt+accessToken)
-
-	resp, err := utils.HTTPClient.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-
-	var branchesResp BranchResponse
-	if resp.StatusCode == http.StatusOK {
-
-		err = json.NewDecoder(resp.Body).Decode(&branchesResp)
-		if err != nil {
-			return nil, err
-		}
-
-	} else {
-		var errorResponse struct {
-			Type  string `json:"type"`
-			Error struct {
-				Message string `json:"message"`
-			} `json:"error"`
-		}
-		err = json.NewDecoder(resp.Body).Decode(&errorResponse)
-		if err != nil {
-			return nil, err
-		}
-		return nil, fmt.Errorf("error from API: %s", errorResponse.Error.Message)
-	}
-
-	return branchesResp.Values, nil
+	loggers.Infof("✅ Total repositories that will be analyzed: %d - Find empty : %d\n", analyzed, empty)
 }
 
 func fetchAllProjects(baseURL, accessToken string, exclusionList *utils.ExclusionList) ([]Project, error) {
@@ -1015,7 +681,7 @@ func fetchRepos(url, accessToken string, isProjectResponse bool) (interface{}, e
 
 func fetchAllBranches(baseURL, accessToken string) ([]Branch, error) {
 	var allBranches []Branch
-	url := baseURL
+	url := baseURL + "?limit=100"
 	for {
 		branchesResp, err := fetchBranches(url, accessToken)
 		if err != nil {
@@ -1025,7 +691,7 @@ func fetchAllBranches(baseURL, accessToken string) ([]Branch, error) {
 		if branchesResp.IsLastPage {
 			break
 		}
-		url = fmt.Sprintf("%s?start=%d", baseURL, branchesResp.NextPageStart)
+		url = fmt.Sprintf("%s?limit=100&start=%d", baseURL, branchesResp.NextPageStart)
 	}
 	return allBranches, nil
 }
@@ -1037,131 +703,4 @@ func fetchBranches(url, accessToken string) (*BranchResponse, error) {
 	}
 
 	return &branchesResp, nil
-}
-
-func fetchFiles(url, accessToken string) (*FileResponse, error) {
-	req, err := http.NewRequest("GET", url, nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Authorization", tokenOpt+accessToken)
-
-	resp, err := utils.HTTPClient.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, err
-	}
-
-	var filesResp FileResponse
-	err = json.Unmarshal(body, &filesResp)
-	if err != nil {
-		return nil, err
-	}
-
-	return &filesResp, nil
-}
-
-func fetchFileResponse(url, accessToken string) (FileResponse, error) {
-	req, err := http.NewRequest("GET", url, nil)
-	if err != nil {
-		return FileResponse{}, err
-	}
-	req.Header.Set("Authorization", tokenOpt+accessToken)
-
-	resp, err := utils.HTTPClient.Do(req)
-	if err != nil {
-		return FileResponse{}, err
-	}
-	defer resp.Body.Close()
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return FileResponse{}, err
-	}
-
-	var filesResp FileResponse
-	err = json.Unmarshal(body, &filesResp)
-	if err != nil {
-		return FileResponse{}, err
-	}
-
-	return filesResp, nil
-}
-func calculateTotalSize(files []File, params FetchParams) (int, error) {
-	var wg sync.WaitGroup
-	loggers := utils.SharedLogger()
-	wg.Add(len(files))
-
-	totalSize := 0
-	resultCh := make(chan int)
-
-	for _, file := range files {
-		go func(fileInfo File) {
-			defer wg.Done()
-			if fileInfo.Type == "FILE" {
-				resultCh <- fileInfo.Size
-			} else if fileInfo.Type == "DIRECTORY" {
-				dirComponents := append(params.Components, fileInfo.Path.Components...)
-				dirParams := params
-				dirParams.Components = dirComponents
-				dirSize, err := fetchDirectorySize(dirParams)
-				if err != nil {
-					loggers.Errorf("\r❌ Error fetchDirectorySize:%s - Decrease the number of repo workers (variable <NumberWorkerRepos> in config.json file)", err)
-					return
-				}
-				resultCh <- dirSize
-			}
-		}(file)
-	}
-
-	go func() {
-		wg.Wait()
-		close(resultCh)
-	}()
-
-	for size := range resultCh {
-		totalSize += size
-	}
-
-	return totalSize, nil
-}
-
-func fetchBranchSize(params FetchParams) (int, error) {
-	url := fmt.Sprintf("%srest/api/%s/projects/%s/repos/%s/browse?at=refs/heads/%s", params.BitbucketURLBase, params.ApiVer, params.ProjectKey, params.RepoSlug, params.BranchName)
-	filesResp, err := fetchFileResponse(url, params.AccessToken)
-	if err != nil {
-		return 0, err
-	}
-
-	return calculateTotalSize(filesResp.Children.Values, params)
-}
-
-func fetchDirectorySize(params FetchParams) (int, error) {
-	url := fmt.Sprintf("%srest/api/%s/projects/%s/repos/%s/browse/%s?at=refs/heads/%s", params.BitbucketURLBase, params.ApiVer, params.ProjectKey, params.RepoSlug, strings.Join(params.Components, "/"), params.BranchName)
-	filesResp, err := fetchFileResponse(url, params.AccessToken)
-	if err != nil {
-		return 0, err
-	}
-
-	return calculateTotalSize(filesResp.Children.Values, params)
-}
-
-func isRepositoryEmpty(projectKey, repoSlug, accessToken, bitbucketURLBase, apiver string) (bool, error) {
-	urlFiles := fmt.Sprintf("%srest/api/%s/projects/%s/repos/%s/browse", bitbucketURLBase, apiver, projectKey, repoSlug)
-	filesResp, err := fetchFiles(urlFiles, accessToken)
-	if err != nil {
-		return false, fmt.Errorf("❌ Error when testing if repo : %s is empty - Function :%s - %v", repoSlug, "getbibucketdc-isRepositoryEmpty", err)
-	}
-	if filesResp.Children.Size == 0 {
-		//fmt.Println("Repo %s is empty", repoSlug)
-
-		return true, nil
-	}
-
-	return false, nil
 }

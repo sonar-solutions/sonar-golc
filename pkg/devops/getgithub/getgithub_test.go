@@ -2,11 +2,15 @@ package getgithub
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"reflect"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -697,7 +701,7 @@ func TestUtilityFunctions(t *testing.T) {
 			EmptyRepo:         1,
 			TotalExclude:      2,
 			TotalArchiv:       1,
-			TotalBranches:     10,
+			Analyzed:          1,
 		}
 
 		// Should not panic
@@ -844,15 +848,15 @@ func TestGetCommonParams(t *testing.T) {
 	}
 
 	platformConfig := map[string]interface{}{
-		"Url":           "https://api.github.com",
-		"Baseapi":       "github.com",
-		"Apiver":        "2022-11-28",
-		"AccessToken":   testToken,
-		"Organization":  testOrgName,
-		"Branch":        "main",
-		"Period":        float64(-1),
-		"Stats":         true,
-		"DefaultBranch": false,
+		"Url":               "https://api.github.com",
+		"Baseapi":           "github.com",
+		"Apiver":            "2022-11-28",
+		"AccessToken":       testToken,
+		"Organization":      testOrgName,
+		"Branch":            "main",
+		"Stats":             true,
+		"DefaultBranch":     false,
+		"SkipMissingBranch": true,
 	}
 
 	var repositories []*github.Repository
@@ -868,20 +872,12 @@ func TestGetCommonParams(t *testing.T) {
 		t.Errorf("getCommonParams wrong repo count: %d", params.NBRepos)
 	}
 
-	if params.Branch != "main" {
-		t.Errorf("getCommonParams wrong branch: %s", params.Branch)
-	}
-
-	if params.Period != -1 {
-		t.Errorf("getCommonParams wrong period: %d", params.Period)
+	if want := (utils.BranchChoice{Name: "main", SkipMissing: true}); params.Choice != want {
+		t.Errorf("getCommonParams branch choice = %+v, want %+v", params.Choice, want)
 	}
 
 	if !params.Stats {
 		t.Error("getCommonParams should preserve Stats setting")
-	}
-
-	if params.DefaultB {
-		t.Error("getCommonParams should preserve DefaultBranch setting")
 	}
 }
 
@@ -930,7 +926,6 @@ func TestEdgeCasesAndErrorPaths(t *testing.T) {
 			"Apiver":       testAPIVersion,
 			"AccessToken":  testToken,
 			"Branch":       "main",
-			"Period":       float64(1),
 			"Stats":        false,
 			"Repos":        "",
 			"Factor":       float64(10),
@@ -951,7 +946,6 @@ func TestEdgeCasesAndErrorPaths(t *testing.T) {
 			"Apiver":       "2022-11-28",
 			"AccessToken":  testToken,
 			"Branch":       "main",
-			"Period":       float64(1),
 			"Stats":        false,
 			"Repos":        "",
 			"Factor":       float64(10),
@@ -1267,6 +1261,92 @@ func TestGetAllBranches(t *testing.T) {
 	})
 }
 
+// branchCases is what to count in the repositories of the branch tests, for each choice.
+var branchCases = map[string]struct {
+	choice utils.BranchChoice
+	want   map[string]string
+}{
+	"default branch": {utils.BranchChoice{},
+		map[string]string{"usual": "main", "no-branch": "trunk", "no-default": "master"}},
+	"named, or the default": {utils.BranchChoice{Name: "release/1"},
+		map[string]string{"usual": "release/1", "no-branch": "trunk", "no-default": "master"}},
+	"named, or skipped": {utils.BranchChoice{Name: "release/1", SkipMissing: true},
+		map[string]string{"usual": "release/1"}},
+}
+
+// TestGetReposGithubBranches covers every way a repository can answer the question of which
+// branch to count. GitHub answers a request for a renamed branch with the new one, so the
+// test server does too: only the git reference tells that the named branch is gone.
+func TestGetReposGithubBranches(t *testing.T) {
+	t.Chdir(t.TempDir())
+	if err := os.MkdirAll(resultsConfigPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	branches := map[string][]string{
+		"usual":      {"release/1-old", "release/1", "main"},
+		"no-branch":  {"release/1-old", "trunk"},
+		"no-default": {"dev", "master"},
+		"empty":      {},
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		repo, rest, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/api/v3/repos/"+testOrgName+"/"), "/")
+		names, readable := branches[repo]
+		ref, isRef := strings.CutPrefix(rest, "git/ref/heads/")
+		switch {
+		case !readable:
+			w.WriteHeader(http.StatusForbidden)
+			fmt.Fprint(w, `{"message":"Resource not accessible"}`)
+		case isRef && slices.Contains(names, ref):
+			fmt.Fprintf(w, `{"ref":"refs/heads/%s"}`, ref)
+		case isRef:
+			w.WriteHeader(http.StatusNotFound)
+			fmt.Fprint(w, `{"message":"Not Found"}`)
+		case rest == "branches":
+			var list []map[string]string
+			for _, name := range names {
+				list = append(list, map[string]string{"name": name})
+			}
+			_ = json.NewEncoder(w).Encode(list)
+		default:
+			fmt.Fprint(w, `{"name":"renamed"}`)
+		}
+	}))
+	defer server.Close()
+	ctx, client := initializeGithubClient(map[string]interface{}{"Url": server.URL + "/", "AccessToken": testToken})
+
+	repo := func(name, defaultBranch string) *github.Repository {
+		return &github.Repository{Name: &name, DefaultBranch: &defaultBranch, Size: github.Int(1)}
+	}
+	repos := []*github.Repository{repo("usual", "main"), repo("no-branch", "trunk"), repo("no-default", ""), repo("empty", "")}
+	for name, tc := range branchCases {
+		t.Run(name, func(t *testing.T) {
+			picked, empty, _, _ := GetReposGithub(ParamsReposGithub{Repos: repos, Organization: testOrgName, Choice: tc.choice}, ctx, client)
+			got := map[string]string{}
+			for _, branch := range picked {
+				got[branch.RepoSlug] = branch.MainBranch
+			}
+			if !reflect.DeepEqual(got, tc.want) || empty != 1 {
+				t.Errorf("GetReposGithub() = %v and %d empty, want %v and 1", got, empty, tc.want)
+			}
+		})
+	}
+
+	// Characters with a meaning in an address are part of the name.
+	branches["odd"] = []string{"fix/release#1", "100%"}
+	for name, want := range map[string]bool{"fix/release#1": true, "100%": true, "fix/release": false} {
+		if found, err := branchExists(ctx, client, testOrgName, "odd", name); found != want || err != nil {
+			t.Errorf("branchExists(%q) = %v, %v, want %v", name, found, err, want)
+		}
+	}
+
+	// A refusal is an error, and never "the branch does not exist".
+	found, err := branchExists(ctx, client, testOrgName, "refused", "main")
+	if found || err == nil {
+		t.Errorf("branchExists() = %v, %v for a refused request, want an error", found, err)
+	}
+}
+
 // TestListFunctions tests main list functions
 func TestListFunctions(t *testing.T) {
 	tempDir, err := os.MkdirTemp("", "test_list_functions_*")
@@ -1298,7 +1378,6 @@ func TestListFunctions(t *testing.T) {
 			"Baseapi":       "github.com",
 			"Apiver":        "2022-11-28",
 			"Branch":        "main",
-			"Period":        float64(1),
 			"Stats":         false,
 			"DefaultBranch": false,
 		}
@@ -1449,45 +1528,20 @@ func TestMainAnalysisWorkflow(t *testing.T) {
 			NBRepos:       0,
 			Organization:  testOrgName,
 			ExclusionList: make(ExclusionRepos),
-			Period:        1,
 			Stats:         false,
-			DefaultB:      false,
 		}
 
 		// Test with nil client
-		branches, empty, total, totalBranches, excluded, archived := GetReposGithub(params, context.Background(), nil)
+		branches, empty, excluded, archived := GetReposGithub(params, context.Background(), nil)
 
 		// Should handle gracefully with empty input
 		if len(branches) != 0 {
 			t.Error("GetReposGithub should return empty branches with nil repos")
 		}
 
-		if empty != 0 || total != 0 || totalBranches != 0 || excluded != 0 || archived != 0 {
-			t.Errorf("GetReposGithub should return zeros for empty input: empty=%d, total=%d, branches=%d, excluded=%d, archived=%d",
-				empty, total, totalBranches, excluded, archived)
+		if empty != 0 || excluded != 0 || archived != 0 {
+			t.Errorf("GetReposGithub should return zeros for empty input: empty=%d, excluded=%d, archived=%d", empty, excluded, archived)
 		}
-	})
-
-	t.Run("analyzeRepoBranches error handling", func(t *testing.T) {
-		params := ParamsReposGithub{
-			Organization: testOrgName,
-			DefaultB:     false,
-			Period:       1,
-			Stats:        false,
-		}
-
-		// Test with nil repository - should panic
-		panicked := false
-		defer func() {
-			if r := recover(); r != nil {
-				t.Logf("analyzeRepoBranches properly panicked with nil params: %v", r)
-				panicked = true
-			}
-			if !panicked {
-				t.Error("analyzeRepoBranches should panic with nil repository")
-			}
-		}()
-		analyzeRepoBranches(params, context.Background(), nil, nil, 1, nil)
 	})
 }
 
@@ -1540,7 +1594,6 @@ func TestGetRepoGithubList_PersonalAccountUserGetError(t *testing.T) {
 		"Org":           false,
 		"Repos":         "",
 		"Branch":        "",
-		"Period":        float64(-1),
 		"Stats":         false,
 		"DefaultBranch": false,
 		"Baseapi":       "",
@@ -1621,6 +1674,7 @@ func TestFetchSpecificRepositories(t *testing.T) {
 	ctx, client := initializeGithubClient(makeConfig(""))
 
 	t.Run("skips unreachable repos and keeps the rest", func(t *testing.T) {
+		utils.PersistScanSummary(t.TempDir(), utils.ScanSummary{}, utils.BranchChoice{}) // forget what earlier tests recorded
 		repos, err := fetchSpecificRepositories(ctx, client, makeConfig("r1, r2 ,r3"))
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
@@ -1630,6 +1684,11 @@ func TestFetchSpecificRepositories(t *testing.T) {
 		}
 		if repos[0].GetName() != "r1" || repos[1].GetName() != "r3" {
 			t.Errorf("expected [r1 r3], got [%s %s]", repos[0].GetName(), repos[1].GetName())
+		}
+		base := t.TempDir()
+		utils.PersistScanSummary(base, utils.ScanSummary{}, utils.BranchChoice{})
+		if failed := utils.LoadSkippedRepos(base); len(failed) != 1 || failed[0].RepoSlug != "r2" {
+			t.Errorf("failed = %+v, want r2, for the reports", failed)
 		}
 	})
 

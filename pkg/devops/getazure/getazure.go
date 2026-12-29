@@ -3,6 +3,7 @@ package getazure
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -45,18 +46,12 @@ type SummaryStats struct {
 	EmptyRepo         int
 	TotalExclude      int
 	TotalArchiv       int
-	TotalBranches     int
 
 	// Analyzed is how many repositories will actually be analyzed - one important
 	// branch each. It is deliberately not derived as NbRepos minus the filtered
 	// categories: a repository can also be dropped for having no branch matching the
 	// configured one, which belongs to none of those categories.
 	Analyzed int
-
-	// DiscoverySkipped counts repositories discovered but dropped before analysis
-	// without landing in any filtered category. Their lines are missing from the
-	// totals, so the figure has to be reported and not merely recorded.
-	DiscoverySkipped int
 }
 
 type AnalyzeProject struct {
@@ -78,11 +73,9 @@ type ParamsProjectAzure struct {
 	Exclusionlist  *utils.ExclusionList
 	Excludeproject int
 	Spin           *spinner.Spinner
-	Period         int
 	Stats          bool
-	DefaultB       bool
-	SingleRepos    string
-	SingleBranch   string
+	Choice         utils.BranchChoice
+	Requested      utils.RequestedRepos
 }
 
 // RepositoryMap represents a map of repositories to ignore
@@ -116,33 +109,26 @@ func isProjectExcluded(exclusionList *utils.ExclusionList, projectKey string) bo
 	return projectExcluded
 }
 
-func isRepoEmpty(ctx context.Context, gitClient git.Client, projectID, repoID string) (bool, error) {
-	path := "/"
-	items, err := gitClient.GetItems(ctx, git.GetItemsArgs{
-		RepositoryId:   &repoID,
-		Project:        &projectID,
-		ScopePath:      &path,
-		RecursionLevel: &git.VersionControlRecursionTypeValues.None,
-	})
-	if err != nil {
-		return true, nil
+// listBranches returns the branches of a repository, and none when it is empty.
+func listBranches(ctx context.Context, gitClient git.Client, projectID, repoID string) ([]string, error) {
+	var names []string
+	filter := "heads/"
+	args := git.GetRefsArgs{RepositoryId: &repoID, Project: &projectID, Filter: &filter}
+	for {
+		refs, err := gitClient.GetRefs(ctx, args)
+		if err != nil {
+			return nil, err
+		}
+		for _, ref := range refs.Value {
+			if ref.Name != nil {
+				names = append(names, strings.TrimPrefix(*ref.Name, REF))
+			}
+		}
+		if refs.ContinuationToken == "" {
+			return names, nil
+		}
+		args.ContinuationToken = &refs.ContinuationToken
 	}
-
-	branches, err := gitClient.GetBranches(ctx, git.GetBranchesArgs{
-		RepositoryId: &repoID,
-		Project:      &projectID,
-	})
-	if err != nil {
-		return false, err
-	}
-
-	if len(*items) == 0 || len(*branches) == 0 {
-		return true, nil
-	}
-
-	return false, nil
-	//fmt.Println("ITEMS:", items)
-	//return len(*items) == 0, nil
 }
 
 func getAllProjects(ctx context.Context, coreClient core.Client, exclusionList *utils.ExclusionList, apiURL, username string) ([]core.TeamProjectReference, int, error) {
@@ -228,7 +214,7 @@ func azureAPIURL(platformConfig map[string]interface{}) string {
 func GetRepoAzureList(platformConfig map[string]interface{}, exclusionFile string) ([]ProjectBranch, error) {
 
 	var importantBranches []ProjectBranch
-	var totalExclude, totalArchiv, emptyRepo, TotalBranches, nbRepos int
+	var totalExclude, totalArchiv, emptyRepo, nbRepos int
 	var totalSize int64
 	var largestRepoBranch, largesRepo string
 	var exclusionList *utils.ExclusionList
@@ -294,7 +280,7 @@ func GetRepoAzureList(platformConfig map[string]interface{}, exclusionFile strin
 		// Set Parmams
 		params := getCommonParams(azureConnect, platformConfig, projects, exclusionList, exludedprojects, spin, ApiURL)
 		// Analyse Get important Branch
-		importantBranches, emptyRepo, nbRepos, TotalBranches, totalExclude, totalArchiv, err = getRepoAnalyse(ctx, params, gitClient)
+		importantBranches, emptyRepo, nbRepos, totalExclude, totalArchiv, err = getRepoAnalyse(ctx, params, gitClient)
 		if err != nil {
 			spin.Stop()
 			return nil, err
@@ -316,7 +302,7 @@ func GetRepoAzureList(platformConfig map[string]interface{}, exclusionFile strin
 		// Set Parmams
 		params := getCommonParams(azureConnect, platformConfig, projects, exclusionList, exludedprojects, spin, ApiURL)
 		// Analyse Get important Branch
-		importantBranches, emptyRepo, nbRepos, TotalBranches, totalExclude, totalArchiv, err = getRepoAnalyse(ctx, params, gitClient)
+		importantBranches, emptyRepo, nbRepos, totalExclude, totalArchiv, err = getRepoAnalyse(ctx, params, gitClient)
 		if err != nil {
 			spin.Stop()
 			return nil, err
@@ -324,12 +310,8 @@ func GetRepoAzureList(platformConfig map[string]interface{}, exclusionFile strin
 	}
 
 	if len(importantBranches) == 1 && platformConfig["Repos"].(string) != "" {
-		// If there is only one important branch and SingleRepos is set, use it directly
-		if platformConfig["DefaultBranch"].(bool) {
-			largestRepoBranch = importantBranches[0].MainBranch
-		} else {
-			largestRepoBranch = strings.TrimPrefix(importantBranches[0].MainBranch, "refs/heads/")
-		}
+		// If there is only one important branch and it was asked for by name, use it directly
+		largestRepoBranch = importantBranches[0].MainBranch
 		largesRepo = importantBranches[0].RepoSlug
 	} else {
 		largestRepoBranch, largesRepo = findLargestRepository(importantBranches, &totalSize)
@@ -344,12 +326,6 @@ func GetRepoAzureList(platformConfig map[string]interface{}, exclusionFile strin
 		os.Exit(1)
 	}
 
-	// nbRepos is the true count of discovered repos (analyzed + filtered), so any
-	// repo discovered but dropped inside the analysis loop (no usable default
-	// branch, or filtered out by single-branch selection) without landing in a
-	// category is surfaced as Skipped, keeping Scanned equal to the real total.
-	discoverySkipped := azureDiscoverySkipped(nbRepos, emptyRepo, totalExclude, totalArchiv, len(importantBranches))
-
 	stats := SummaryStats{
 		LargestRepo:       largesRepo,
 		LargestRepoBranch: largestRepoBranch,
@@ -357,15 +333,13 @@ func GetRepoAzureList(platformConfig map[string]interface{}, exclusionFile strin
 		EmptyRepo:         emptyRepo,
 		TotalExclude:      totalExclude,
 		TotalArchiv:       totalArchiv,
-		TotalBranches:     TotalBranches,
 		Analyzed:          len(importantBranches),
-		DiscoverySkipped:  discoverySkipped,
 	}
 
 	// Persist the per-run repository breakdown for the ResultsAll page and the
 	// global PDF report. Analyzed is the number of repos that will actually be
 	// analyzed (one important branch per repo); Scanned is derived from the sum.
-	utils.PersistScanSummary("Results", utils.NewScanSummary("azure", len(importantBranches), totalArchiv, emptyRepo, totalExclude, discoverySkipped))
+	utils.PersistScanSummary("Results", utils.NewScanSummary("azure", len(importantBranches), totalArchiv, emptyRepo, totalExclude, 0), utils.BranchChoiceFromConfig(platformConfig))
 
 	printSummary(platformConfig["Organization"].(string), stats)
 
@@ -385,11 +359,9 @@ func getCommonParams(azureConnect AzureConnect, platformConfig map[string]interf
 		Exclusionlist:  exclusionList,
 		Excludeproject: excludeproject,
 		Spin:           spin,
-		Period:         int(platformConfig["Period"].(float64)),
 		Stats:          platformConfig["Stats"].(bool),
-		DefaultB:       platformConfig["DefaultBranch"].(bool),
-		SingleRepos:    platformConfig["Repos"].(string),
-		SingleBranch:   platformConfig["Branch"].(string),
+		Choice:         utils.BranchChoiceFromConfig(platformConfig),
+		Requested:      utils.NewRequestedRepos(platformConfig["Repos"].(string)),
 	}
 }
 
@@ -421,29 +393,25 @@ func printSummary(Org string, stats SummaryStats) {
 	// version overstates what is about to be counted - under a heading reading "will be
 	// analyzed", which is exactly where an operator looks for the scope of the scan.
 	loggers.Infof("✅ Total Repositories that will be analyzed: %d - Find empty : %d - Excluded : %d - Archived : %d", stats.Analyzed, stats.EmptyRepo, stats.TotalExclude, stats.TotalArchiv)
-	loggers.Infof("✅ Total Branches that will be analyzed: %d\n", stats.TotalBranches)
 
-	// These repositories appear in none of the counters above, so without this line the
-	// only trace of them is the gap between the number discovered and the number
-	// analyzed - which reads as a coincidence rather than as missing lines of code.
-	if stats.DiscoverySkipped > 0 {
-		loggers.Warnf("⚠️  %d of %d discovered repository(ies) will not be analyzed and are absent from the totals - see the reasons logged above", stats.DiscoverySkipped, stats.NbRepos)
+	// The gap between the repositories found and the ones above reads as a coincidence
+	// rather than as missing lines of code, so say it.
+	if dropped := stats.NbRepos - stats.Analyzed - stats.EmptyRepo - stats.TotalExclude - stats.TotalArchiv; dropped > 0 {
+		loggers.Warnf("⚠️  %d of %d discovered repository(ies) will not be analyzed and are absent from the totals - see the reasons logged above", dropped, stats.NbRepos)
 	}
 }
 
-func getRepoAnalyse(ctx context.Context, params ParamsProjectAzure, gitClient git.Client) ([]ProjectBranch, int, int, int, int, int, error) {
+func getRepoAnalyse(ctx context.Context, params ParamsProjectAzure, gitClient git.Client) ([]ProjectBranch, int, int, int, int, error) {
 
 	var emptyRepos = 0
 	var totalexclude = 0
 	var importantBranches []ProjectBranch
-	var NBRrepo, TotalBranches int
+	var NBRrepo int
 	var messageF = ""
 	loggers := utils.SharedLogger()
 
 	NBRrepos := 0
 	cptarchiv := 0
-
-	cpt := 1
 
 	message4 := "Repo(s)"
 
@@ -465,103 +433,56 @@ func getRepoAnalyse(ctx context.Context, params ParamsProjectAzure, gitClient gi
 
 		loggers.Infof("\t🟢  Analyse Project: %s \n", *project.Name)
 
-		archivedCount, emptyCount, excludedCount, repos, err := listReposForProject(ctx, params, *project.Name, gitClient)
+		archivedCount, excludedCount, repos, err := listReposForProject(ctx, params, *project.Name, gitClient)
 
 		if err != nil {
-			if len(params.SingleRepos) == 0 {
-				loggers.Errorf("\r❌ Get Repos for each Project:%v", err)
-				spin1.Stop()
-				continue
-			} else {
-				errmessage := fmt.Sprintf(" Get Repo %s for Project %s %v", params.SingleRepos, *project.Name, err)
-				spin1.Stop()
-				return importantBranches, emptyRepos, NBRrepos, TotalBranches, totalexclude, cptarchiv, fmt.Errorf("%s", errmessage)
-			}
+			utils.RecordUnlisted("project", *project.Name, err)
+			spin1.Stop()
+			continue
 		}
 
 		// Accumulate into the function-level counters. Using distinct local names
 		// above avoids shadowing these accumulators inside the loop body.
 		totalexclude += excludedCount
-		emptyRepos += emptyCount
 		cptarchiv += archivedCount
 
 		spin1.Stop()
 		// NBRrepo counts every repo discovered for the project (analyzed + filtered)
 		// so the summary total reconciles with the per-category counts.
-		NBRrepo = len(repos) + emptyCount + archivedCount + excludedCount
-		if emptyCount+archivedCount+excludedCount > 0 {
-			loggers.Infof("\t  ✅ The number of %s found is: %d - Empty: %d, Archived: %d, Excluded: %d\n", message4, NBRrepo, emptyCount, archivedCount, excludedCount)
+		NBRrepo = len(repos) + archivedCount + excludedCount
+		if archivedCount+excludedCount > 0 {
+			loggers.Infof("\t  ✅ The number of %s found is: %d - Archived: %d, Excluded: %d\n", message4, NBRrepo, archivedCount, excludedCount)
 		} else {
 			loggers.Infof("\t  ✅ The number of %s found is: %d\n", message4, NBRrepo)
 		}
 
 		for _, repo := range repos {
 			loggers.Debugf("→ repo %s/%s: analyzing", *project.Name, *repo.Name)
-			largestRepoBranch, repobranches, brsize, err := analyzeRepoBranches(ctx, params, *project.Name, *repo.Name, gitClient, cpt, spin1)
-
+			branch, err := pickBranch(ctx, params, *project.Name, &repo, gitClient)
+			if errors.Is(err, utils.ErrNoBranches) {
+				emptyRepos++
+			}
 			if err != nil {
-				if params.SingleBranch != "" {
-					// The configured Branch does not exist here, so this repository
-					// contributes nothing to the totals. Name it: an organisation that
-					// pins "main" across a mix of "main" and "master" repositories would
-					// otherwise under-count its licence with nothing at all to point at.
-					loggers.Warnf("⚠️  Skipping repo %s/%s: no branch <%s> found - its lines are absent from the totals", *project.Name, *repo.Name, params.SingleBranch)
-					continue
-				}
-				branchName, ok := defaultBranchName(&repo)
-				if !ok {
-					// Branch analysis failed and the repo has no usable default
-					// branch (e.g. disabled/archived). Skip it instead of
-					// dereferencing a nil pointer and crashing the whole run.
-					loggers.Errorf("\r❌ Skipping repo %s/%s: branch analysis failed and no default branch is set: %v", *project.Name, *repo.Name, err)
-					continue
-				}
-				largestRepoBranch = branchName
-			} else {
-				// Check if SingleBranch is set and the returned branch is not SingleBranch
-				if params.SingleBranch != "" && !params.DefaultB && largestRepoBranch != params.SingleBranch {
-					// Its largest branch is not the configured one, so again nothing here
-					// will be counted. Same reasoning as above: say which repository went
-					// missing rather than leaving a hole in the total.
-					loggers.Warnf("⚠️  Skipping repo %s/%s: largest branch is <%s>, not the configured <%s> - its lines are absent from the totals", *project.Name, *repo.Name, largestRepoBranch, params.SingleBranch)
-					continue
-				}
+				continue
 			}
 
 			importantBranches = append(importantBranches, ProjectBranch{
 				Org:         params.Organization,
 				ProjectKey:  *project.Name,
 				RepoSlug:    *repo.Name,
-				MainBranch:  largestRepoBranch,
-				LargestSize: brsize,
+				MainBranch:  branch,
+				LargestSize: repoSize(&repo),
 			})
-			TotalBranches += repobranches
-
-			cpt++
+			loggers.Infof("\t\t✅ Repo %d: %s - Branch: %s\n", len(importantBranches), *repo.Name, branch)
 		}
 
 		NBRrepos += NBRrepo
 
 	}
 
-	return importantBranches, emptyRepos, NBRrepos, TotalBranches, totalexclude, cptarchiv, nil
+	params.Requested.RecordMissing(params.Excludeproject)
+	return importantBranches, emptyRepos, NBRrepos, totalexclude, cptarchiv, nil
 
-}
-
-// parseSingleRepos splits the comma-separated "Repos" configuration field into
-// a clean slice of repository names, ignoring blank entries and surrounding
-// whitespace (e.g. "repo1, repo2 ,repo3").
-func parseSingleRepos(singleRepos string) []string {
-	var list []string
-	if singleRepos == "" {
-		return list
-	}
-	for _, r := range strings.Split(singleRepos, ",") {
-		if name := strings.TrimSpace(r); name != "" {
-			list = append(list, name)
-		}
-	}
-	return list
 }
 
 // azureRepoList mirrors the subset of the Azure DevOps "list repositories" REST
@@ -632,31 +553,16 @@ func fetchDisabledRepoIDs(ctx context.Context, parms ParamsProjectAzure, project
 	return disabled
 }
 
-// azureDiscoverySkipped returns the number of repositories that were discovered
-// (nbRepos includes analyzed + all filtered categories) but dropped inside the
-// analysis loop without being analyzed or filed under archived/empty/excluded —
-// e.g. no usable default branch, or filtered out by a single-branch selection.
-// Surfacing this keeps the scan summary's Scanned total equal to the real count.
-func azureDiscoverySkipped(nbRepos, empty, excluded, archived, analyzed int) int {
-	skipped := nbRepos - empty - excluded - archived - analyzed
-	if skipped < 0 {
-		return 0
-	}
-	return skipped
-}
-
-func listReposForProject(ctx context.Context, parms ParamsProjectAzure, projectKey string, gitClient git.Client) (int, int, int, []git.GitRepository, error) {
+// listReposForProject returns the repositories to analyze. Which of them are empty is only
+// known once their branches are listed, see pickBranch.
+func listReposForProject(ctx context.Context, parms ParamsProjectAzure, projectKey string, gitClient git.Client) (int, int, []git.GitRepository, error) {
 	var allRepos []git.GitRepository
-	var archivedCount, emptyCount, excludedCount int
+	var archivedCount, excludedCount int
 	loggers := utils.SharedLogger()
 
 	// Disabled (archived-equivalent) repos are detected via a raw REST call
 	// because the pinned SDK does not expose the isDisabled flag.
 	disabledRepos := fetchDisabledRepoIDs(ctx, parms, projectKey)
-
-	// Convert SingleRepos (comma-separated) to a clean slice, ignoring blank
-	// entries and surrounding whitespace (e.g. "repo1, repo2 ,repo3").
-	singleReposList := parseSingleRepos(parms.SingleRepos)
 
 	// Get repositories
 	loggers.Debugf("→ project %s: fetching repos from API", projectKey)
@@ -664,17 +570,14 @@ func listReposForProject(ctx context.Context, parms ParamsProjectAzure, projectK
 		Project: &projectKey,
 	})
 	if err != nil {
-		err = describeAzureError(err, parms.URL, parms.Username)
-		loggers.Errorf("❌ Error listing repositories for project %s: %v", projectKey, err)
-		return 0, 0, 0, nil, err
+		return 0, 0, nil, describeAzureError(err, parms.URL, parms.Username)
 	}
 	loggers.Debugf("→ project %s: API returned %d repos", projectKey, len(*repos))
 
 	for _, repo := range *repos {
 		repoName := *repo.Name
 
-		// If SingleRepos is specified, skip repositories not in the list
-		if len(parms.SingleRepos) > 0 && !contains(singleReposList, repoName) {
+		if !parms.Requested.Wants(repoName) {
 			loggers.Debugf("→ repo %s/%s: skipped (not in single-repo filter)", projectKey, repoName)
 			continue
 		}
@@ -696,256 +599,42 @@ func listReposForProject(ctx context.Context, parms ParamsProjectAzure, projectK
 			continue
 		}
 
-		isEmpty, err := isRepoEmpty(ctx, gitClient, projectKey, repoID)
-
-		if err != nil {
-			return 0, 0, 0, nil, err
-		}
-		if isEmpty {
-			loggers.Debugf("→ repo %s/%s: skipped (empty)", projectKey, repoName)
-			emptyCount++
-			utils.RecordNotCounted(utils.NotCountedEmpty, projectKey, repoName, time.Time{})
-			continue
-		}
-
 		allRepos = append(allRepos, repo)
 	}
 
-	return archivedCount, emptyCount, excludedCount, allRepos, nil
+	return archivedCount, excludedCount, allRepos, nil
 }
 
-// Helper function to check if a slice contains a string
-func contains(slice []string, item string) bool {
-	for _, s := range slice {
-		if s == item {
-			return true
-		}
-	}
-	return false
-}
-
-func analyzeRepoBranches(ctx context.Context, parms ParamsProjectAzure, projectKey, repo string, gitClient git.Client, cpt int, spin1 *spinner.Spinner) (string, int, int64, error) {
-
-	var largestRepoBranch string
-	var nbrbranch int
-	var err error
-	var brsize int64
-	loggers := utils.SharedLogger()
-
-	largestRepoBranch, brsize, nbrbranch, err = getMostImportantBranch(ctx, gitClient, projectKey, repo, parms.Period, parms.DefaultB, parms.SingleBranch)
+// pickBranch chooses the branch to count in a repository.
+func pickBranch(ctx context.Context, params ParamsProjectAzure, project string, repo *git.GitRepository, gitClient git.Client) (string, error) {
+	ref := utils.RepoRef{Org: project, Name: *repo.Name}
+	names, err := listBranches(ctx, gitClient, project, repo.Id.String())
 	if err != nil {
-		spin1.Stop()
-		return "", 0, 1, err
+		return "", utils.RecordUnreadable(ref, params.Choice.Name, describeAzureError(err, params.URL, params.Username))
 	}
-
-	spin1.Stop()
-
-	// Print analysis summary
-	loggers.Infof("\t\t✅ Repo %d: %s - Number of branches: %d - Largest Branch: %s\n", cpt, repo, nbrbranch, largestRepoBranch)
-
-	return largestRepoBranch, nbrbranch, brsize, nil
-
+	// Azure DevOps sets no default branch on a repository whose HEAD was never
+	// initialized; BranchChoice then falls back to the usual names.
+	return params.Choice.Pick(ref, utils.BranchList{Default: defaultBranchName(repo), Names: names})
 }
 
-// defaultBranchName safely extracts a repository's default branch name, with
-// the "refs/heads/" prefix stripped. The Azure DevOps API marks DefaultBranch
-// as omitempty, so GetRepository can legitimately return it as nil — for
-// example for a disabled/archived repository, or one whose HEAD ref was never
-// initialized. Dereferencing it unconditionally previously crashed the whole
-// analysis with "panic: runtime error: invalid memory address or nil pointer
-// dereference". The bool result reports whether a usable default branch exists.
-func defaultBranchName(repo *git.GitRepository) (string, bool) {
-	if repo == nil || repo.DefaultBranch == nil || *repo.DefaultBranch == "" {
-		return "", false
+// repoSize is zero when the listing does not say.
+func repoSize(repo *git.GitRepository) int64 {
+	if repo.Size == nil {
+		return 0
 	}
-	return strings.TrimPrefix(*repo.DefaultBranch, REF), true
+	return int64(*repo.Size)
 }
 
-func getMostImportantBranch(ctx context.Context, gitClient git.Client, projectID, repoID string, periode int, DefaultB bool, Singlebranch string) (string, int64, int, error) {
-
-	since := time.Now().AddDate(0, periode, 0)
-	sinceStr := since.Format(time.RFC3339)
-
-	// Get default branch
-	repo, err := gitClient.GetRepository(ctx, git.GetRepositoryArgs{
-		RepositoryId: &repoID,
-		Project:      &projectID,
-	})
-	if err != nil {
-		return "", 0, 0, err
+// defaultBranchName returns a repository's default branch without the "refs/heads/" prefix.
+// Empty when none is set: the API then leaves the field out, for example for a disabled
+// repository or one whose HEAD was never initialized.
+func defaultBranchName(repo *git.GitRepository) string {
+	if repo == nil || repo.DefaultBranch == nil {
+		return ""
 	}
-
-	branchName, hasDefault := defaultBranchName(repo)
-
-	switch {
-	case DefaultB && hasDefault:
-		// Default-branch mode with a known default branch: analyze it directly.
-		return handleDefaultOrSingleBranch(ctx, gitClient, projectID, repoID, branchName, "", sinceStr)
-	case Singlebranch != "":
-		return handleDefaultOrSingleBranch(ctx, gitClient, projectID, repoID, "", Singlebranch, sinceStr)
-	default:
-		// Either we are not in default-branch mode, or the repository has no
-		// default branch set (e.g. a disabled/archived repo, or one whose HEAD
-		// ref was never initialized). Instead of skipping it, scan every branch
-		// and pick the most active one. branchName is the fallback default and
-		// may be empty when none is set.
-		return handleNonDefaultBranch(ctx, gitClient, projectID, repoID, sinceStr, branchName)
-	}
-}
-func handleNonDefaultBranch(ctx context.Context, gitClient git.Client, projectID, repoID, sinceStr, defaultBranch string) (string, int64, int, error) {
-
-	var mostImportantBranch string
-	var maxCommits int
-	var totalCommitSize int64
-
-	branches, err := gitClient.GetBranches(ctx, git.GetBranchesArgs{
-		RepositoryId: &repoID,
-		Project:      &projectID,
-	})
-	if err != nil {
-		return "", 0, 0, err
-	}
-
-	// firstBranch is the ultimate fallback: the first branch with a usable name.
-	// It keeps the repository in the analysis when no branch has commits in the
-	// window and the repo has no default branch set.
-	var firstBranch string
-	for _, branch := range *branches {
-		if branch.Name == nil {
-			continue
-		}
-		name := strings.TrimPrefix(*branch.Name, REF)
-		if firstBranch == "" {
-			firstBranch = name
-		}
-
-		commitCount, branchCommitSize, err := getCommitDetails(ctx, gitClient, projectID, repoID, *branch.Name, sinceStr)
-		if err != nil {
-			return "", 0, 0, err
-		}
-
-		if commitCount > maxCommits {
-			maxCommits = commitCount
-			mostImportantBranch = name
-			totalCommitSize = branchCommitSize
-		}
-	}
-
-	if maxCommits == 0 {
-		// No branch had commits in the analysis window. Prefer the repo's
-		// default branch when known, otherwise fall back to the first branch so
-		// the repository is still analyzed rather than dropped.
-		if trimmed := strings.TrimPrefix(defaultBranch, REF); trimmed != "" {
-			mostImportantBranch = trimmed
-		} else {
-			mostImportantBranch = firstBranch
-		}
-	}
-
-	if mostImportantBranch == "" {
-		return "", 0, 0, fmt.Errorf("repository %s has no analyzable branch", repoID)
-	}
-
-	return mostImportantBranch, totalCommitSize, len(*branches), nil
+	return strings.TrimPrefix(*repo.DefaultBranch, REF)
 }
 
-func handleDefaultOrSingleBranch(ctx context.Context, gitClient git.Client, projectID, repoID, defaultBranch, singleBranch, sinceStr string) (string, int64, int, error) {
-
-	var branchName string
-
-	if defaultBranch != "" {
-		branchName = defaultBranch
-	} else {
-		// Vérifier si Singlebranch existe dans les branches
-		branches, err := gitClient.GetBranches(ctx, git.GetBranchesArgs{
-			RepositoryId: &repoID,
-			Project:      &projectID,
-		})
-		if err != nil {
-			return "", 0, 0, err
-		}
-		branchExists := false
-		for _, branch := range *branches {
-			if strings.TrimPrefix(*branch.Name, REF) == singleBranch {
-				branchExists = true
-				break
-			}
-		}
-		if !branchExists {
-			return "", 0, 0, fmt.Errorf("branch %s not found in repository %s", singleBranch, repoID)
-		}
-		branchName = singleBranch
-	}
-
-	commitCount, commitSize, err := getCommitDetails(ctx, gitClient, projectID, repoID, branchName, sinceStr)
-	if err != nil {
-		return "", 0, 0, err
-	}
-
-	if commitCount == 0 {
-		repo, err := gitClient.GetRepository(ctx, git.GetRepositoryArgs{
-			RepositoryId: &repoID,
-			Project:      &projectID,
-		})
-		if err != nil {
-			return "", 0, 0, err
-		}
-		// Size is an omitempty pointer and may be nil for some repositories.
-		if repo.Size != nil {
-			commitSize = int64(*repo.Size)
-		}
-	}
-
-	return branchName, commitSize, 1, nil
-}
-
-func getCommitDetails(ctx context.Context, gitClient git.Client, projectID, repoID, branchName, sinceStr string) (int, int64, error) {
-	commitCount, err := getCommitCount(ctx, gitClient, projectID, repoID, branchName, sinceStr)
-	if err != nil {
-		return 0, 0, err
-	}
-
-	commitSize := int64(commitCount)
-	return commitCount, commitSize, nil
-}
-
-func getCommitCount(ctx context.Context, gitClient git.Client, projectID, repoID, branchName, sinceStr string) (int, error) {
-	totalCommits := 0
-	pages := 100
-	skip := 0
-
-	for {
-		searchCriteria := git.GitQueryCommitsCriteria{
-			ItemVersion: &git.GitVersionDescriptor{
-				Version:        &branchName,
-				VersionType:    &git.GitVersionTypeValues.Branch,
-				VersionOptions: &git.GitVersionOptionsValues.None,
-			},
-			FromDate: &sinceStr,
-			Top:      &pages,
-			Skip:     &skip,
-		}
-
-		commits, err := gitClient.GetCommits(ctx, git.GetCommitsArgs{
-			RepositoryId:   &repoID,
-			Project:        &projectID,
-			SearchCriteria: &searchCriteria,
-		})
-		if err != nil {
-			return 0, err
-		}
-
-		totalCommits += len(*commits)
-
-		if len(*commits) < pages {
-			break
-		}
-
-		skip += pages
-	}
-
-	return totalCommits, nil
-}
 func SaveResult(result AnalysisResult) error {
 
 	loggers := utils.SharedLogger()

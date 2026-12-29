@@ -60,7 +60,7 @@ to measuring defaults-off:
 ```jsonc
 {"Platform":"Github","Config":{
   "Users":"…","AccessToken":"…","Organization":"…",
-  "Repos":"repo-a, repo-b","Project":"","Branch":"","DefaultBranch":true,
+  "Repos":"repo-a, repo-b","Project":"","Branch":"","DefaultBranch":true,"SkipMissingBranch":false,
   "Multithreading":true,"Workers":10,"NumberWorkerRepos":10,"WorkDir":"","CloneTimeout":15,
   "FileExclusion":"","ExtExclusion":[],"ExcludePaths":[],"Org":true,
   "ExcludeTests":true,"ExcludeVendor":true,"ExcludeBuild":true,
@@ -210,7 +210,8 @@ until curl -s localhost:7990/status | grep -q '"RUNNING"'; do sleep 3; done   # 
 ```
 
 A full scan shows 31 repositories: the 30 in project `GOLC` and Bitbucket's own sample, which
-adds 0 lines. If a restart is not enough, `redeploy.sh` in that folder wipes and rebuilds it:
+adds 0 lines. `GOLC` may also hold `golc-no-default`, whose default branch does not exist.
+If a restart is not enough, `redeploy.sh` in that folder wipes and rebuilds it:
 ask the user before running it.
 
 ## Drive the dashboard

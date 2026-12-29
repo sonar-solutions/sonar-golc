@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -36,44 +38,7 @@ func TestIsRepoExcluded(t *testing.T) {
 	}
 }
 
-func TestMatchesSingleRepos(t *testing.T) {
-	tests := []struct {
-		name        string
-		singleRepos string
-		repoSlug    string
-		want        bool
-	}{
-		{"single match", "repo1", "repo1", true},
-		{"single no match", "repo1", "repo2", false},
-		{"multiple first", "repo1,repo2,repo3", "repo1", true},
-		{"multiple middle", "repo1,repo2,repo3", "repo2", true},
-		{"multiple last", "repo1,repo2,repo3", "repo3", true},
-		{"multiple no match", "repo1,repo2,repo3", "repo4", false},
-		{"whitespace tolerated", "repo1, repo2 ,  repo3", "repo2", true},
-		{"empty filter", "", "repo1", false},
-		{"no partial match", "repo10", "repo1", false},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := matchesSingleRepos(tc.singleRepos, tc.repoSlug); got != tc.want {
-				t.Errorf("matchesSingleRepos(%q, %q) = %v, want %v", tc.singleRepos, tc.repoSlug, got, tc.want)
-			}
-		})
-	}
-}
-
 func TestListRepos_SingleReposFilter(t *testing.T) {
-	// Mock the "is repo empty" file listing so matched repos are treated as
-	// non-empty (one file present).
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewEncoder(w).Encode(Response1{
-			Values:  []FileInfo{{Path: "README.md"}},
-			Pagelen: 100,
-			Page:    1,
-		})
-	}))
-	defer ts.Close()
-
 	reposRes := &bitbucket.RepositoriesRes{
 		Items: []bitbucket.Repository{
 			{Slug: "repo1", Mainbranch: bitbucket.RepositoryBranch{Name: "main"}},
@@ -84,18 +49,12 @@ func TestListRepos_SingleReposFilter(t *testing.T) {
 
 	t.Run("collects all matching repos from a comma list", func(t *testing.T) {
 		parms := ParamsProjectBitbucket{
-			SingleRepos:      "repo1,repo3",
-			Workspace:        "ws",
-			AccessToken:      "token",
-			BitbucketURLBase: ts.URL + "/",
-			Exclusionlist:    utils.NewExclusionList(nil, nil),
+			Requested:     utils.NewRequestedRepos("repo1,repo3"),
+			Exclusionlist: utils.NewExclusionList(nil, nil),
 		}
-		empty, excluded, repos, err := listRepos(parms, "PROJ", reposRes)
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if empty != 0 || excluded != 0 {
-			t.Errorf("expected no empty/excluded, got empty=%d excluded=%d", empty, excluded)
+		excluded, repos := listRepos(parms, "PROJ", reposRes)
+		if excluded != 0 {
+			t.Errorf("expected none excluded, got %d", excluded)
 		}
 		if len(repos) != 2 {
 			t.Fatalf("expected repo1 and repo3, got %d", len(repos))
@@ -107,16 +66,10 @@ func TestListRepos_SingleReposFilter(t *testing.T) {
 
 	t.Run("excluded matched repo is skipped not analyzed", func(t *testing.T) {
 		parms := ParamsProjectBitbucket{
-			SingleRepos:      "repo1,repo2",
-			Workspace:        "ws",
-			AccessToken:      "token",
-			BitbucketURLBase: ts.URL + "/",
-			Exclusionlist:    utils.NewExclusionList(nil, []string{"PROJ/repo1"}),
+			Requested:     utils.NewRequestedRepos("repo1,repo2"),
+			Exclusionlist: utils.NewExclusionList(nil, []string{"PROJ/repo1"}),
 		}
-		_, excluded, repos, err := listRepos(parms, "PROJ", reposRes)
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
+		excluded, repos := listRepos(parms, "PROJ", reposRes)
 		if excluded != 1 {
 			t.Errorf("expected excluded=1, got %d", excluded)
 		}
@@ -134,38 +87,6 @@ func TestIsProjectExcluded(t *testing.T) {
 	}
 	if isProjectExcluded(el, "other") {
 		t.Error("expected other to not be excluded")
-	}
-}
-
-func TestFindLargestRepository(t *testing.T) {
-	branches := []ProjectBranch{
-		{RepoSlug: "repo-a", MainBranch: "main", LargestSize: 100},
-		{RepoSlug: "repo-b", MainBranch: "develop", LargestSize: 500},
-		{RepoSlug: "repo-c", MainBranch: "feature", LargestSize: 200},
-	}
-
-	var totalSize int
-	branch, slug := findLargestRepository(branches, &totalSize)
-
-	if slug != "repo-b" {
-		t.Errorf("expected repo-b, got %q", slug)
-	}
-	if branch != "develop" {
-		t.Errorf("expected develop, got %q", branch)
-	}
-	if totalSize != 800 {
-		t.Errorf("expected totalSize=800, got %d", totalSize)
-	}
-}
-
-func TestFindLargestRepository_Empty(t *testing.T) {
-	var totalSize int
-	branch, slug := findLargestRepository(nil, &totalSize)
-	if slug != "" || branch != "" {
-		t.Errorf("expected empty strings for nil input, got %q %q", slug, branch)
-	}
-	if totalSize != 0 {
-		t.Errorf("expected totalSize=0, got %d", totalSize)
 	}
 }
 
@@ -395,7 +316,7 @@ func TestGetProjectsOfReposWithAuth(t *testing.T) {
 	defer ts.Close()
 
 	el := utils.NewExclusionList(nil, nil)
-	result, excluded, err := getProjectsOfReposWithAuth("ws", "repo-a, repo-b ,repo-c", "token", "", ts.URL+"/", el)
+	result, excluded, err := getProjectsOfReposWithAuth("ws", utils.NewRequestedRepos("repo-a, repo-b ,repo-c"), "token", "", ts.URL+"/", el)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -412,7 +333,7 @@ func TestGetProjectsOfReposWithAuth_SkipsMissingRepo(t *testing.T) {
 	defer ts.Close()
 
 	el := utils.NewExclusionList(nil, nil)
-	result, _, err := getProjectsOfReposWithAuth("ws", "missing, repo-a", "token", "", ts.URL+"/", el)
+	result, _, err := getProjectsOfReposWithAuth("ws", utils.NewRequestedRepos("missing, repo-a"), "token", "", ts.URL+"/", el)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -426,7 +347,7 @@ func TestGetProjectsOfReposWithAuth_NoneFound(t *testing.T) {
 	defer ts.Close()
 
 	el := utils.NewExclusionList(nil, nil)
-	if _, _, err := getProjectsOfReposWithAuth("ws", "missing", "token", "", ts.URL+"/", el); err == nil {
+	if _, _, err := getProjectsOfReposWithAuth("ws", utils.NewRequestedRepos("missing"), "token", "", ts.URL+"/", el); err == nil {
 		t.Error("expected error when no repository can be fetched")
 	}
 }
@@ -436,7 +357,7 @@ func TestGetProjectsOfReposWithAuth_ExcludedProject(t *testing.T) {
 	defer ts.Close()
 
 	el := utils.NewExclusionList([]string{"EXCL"}, nil)
-	result, excluded, err := getProjectsOfReposWithAuth("ws", "repo-a,repo-b", "token", "", ts.URL+"/", el)
+	result, excluded, err := getProjectsOfReposWithAuth("ws", utils.NewRequestedRepos("repo-a,repo-b"), "token", "", ts.URL+"/", el)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -462,7 +383,7 @@ func TestGetProjectsOfReposWithAuth_SkipsUnusableEntries(t *testing.T) {
 	defer ts.Close()
 
 	el := utils.NewExclusionList(nil, nil)
-	result, _, err := getProjectsOfReposWithAuth("ws", "repo-a, ,no-project,bad-json", "token", "", ts.URL+"/", el)
+	result, _, err := getProjectsOfReposWithAuth("ws", utils.NewRequestedRepos("repo-a, ,no-project,bad-json"), "token", "", ts.URL+"/", el)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -477,14 +398,14 @@ func TestGetProjectsOfReposWithAuth_Unreachable(t *testing.T) {
 	ts.Close()
 
 	el := utils.NewExclusionList(nil, nil)
-	if _, _, err := getProjectsOfReposWithAuth("ws", "repo-a", "token", "", base, el); err == nil {
+	if _, _, err := getProjectsOfReposWithAuth("ws", utils.NewRequestedRepos("repo-a"), "token", "", base, el); err == nil {
 		t.Error("expected error when the server is unreachable")
 	}
 }
 
 func TestGetProjectsOfReposWithAuth_InvalidURL(t *testing.T) {
 	el := utils.NewExclusionList(nil, nil)
-	if _, _, err := getProjectsOfReposWithAuth("ws", "repo-a", "token", "", "http://bad\x7fhost/", el); err == nil {
+	if _, _, err := getProjectsOfReposWithAuth("ws", utils.NewRequestedRepos("repo-a"), "token", "", "http://bad\x7fhost/", el); err == nil {
 		t.Error("expected error for an invalid base URL")
 	}
 }
@@ -515,7 +436,7 @@ func TestGetProjectsToAnalyse(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			el := utils.NewExclusionList(nil, nil)
-			got, _, err := getProjectsToAnalyse("ws", tt.project, tt.repos, "token", "", ts.URL+"/", el)
+			got, _, err := getProjectsToAnalyse("ws", tt.project, utils.NewRequestedRepos(tt.repos), "token", "", ts.URL+"/", el)
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
@@ -536,7 +457,7 @@ func TestGetProjectsToAnalyse_Errors(t *testing.T) {
 
 	el := utils.NewExclusionList(nil, nil)
 	for _, repos := range []string{"", "repo-a"} {
-		if _, _, err := getProjectsToAnalyse("ws", "", repos, "token", "", ts.URL+"/", el); err == nil {
+		if _, _, err := getProjectsToAnalyse("ws", "", utils.NewRequestedRepos(repos), "token", "", ts.URL+"/", el); err == nil {
 			t.Errorf("repos=%q: expected error on HTTP 404", repos)
 		}
 	}
@@ -546,12 +467,12 @@ func TestGetCommonParams(t *testing.T) {
 	cfg := map[string]interface{}{
 		"Users": "me@example.com", "AccessToken": "tok", "Workspace": "ws",
 		"Url": "https://api.bitbucket.org/", "Baseapi": "bitbucket.org", "Apiver": "2.0",
-		"Organization": "org", "Period": float64(30), "Stats": true, "DefaultBranch": true,
+		"Organization": "org", "Stats": true, "DefaultBranch": true,
 		"Repos": "repo-a", "Branch": "main",
 	}
 	p := getCommonParams(nil, cfg, nil, nil, 2, nil, "https://api.bitbucket.org/2.0/")
 	if p.AccessToken != "tok" || p.Users != "me@example.com" || p.Workspace != "ws" ||
-		p.SingleRepos != "repo-a" || p.Period != 30 || p.Excludeproject != 2 {
+		p.Requested.String() != "repo-a" || p.Excludeproject != 2 {
 		t.Errorf("unexpected params: %+v", p)
 	}
 }
@@ -597,15 +518,12 @@ func TestListReposForProject_ArchivedFiltered(t *testing.T) {
 		Exclusionlist:    utils.NewExclusionList(nil, nil),
 	}
 
-	archivedCount, emptyOrArchived, excluded, repos, err := listReposForProject(parms, "PROJ")
+	archivedCount, excluded, repos, err := listReposForProject(parms, "PROJ")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if archivedCount != 1 {
 		t.Errorf("expected archivedCount=1, got %d", archivedCount)
-	}
-	if emptyOrArchived != 0 {
-		t.Errorf("expected emptyOrArchived=0, got %d", emptyOrArchived)
 	}
 	if excluded != 0 {
 		t.Errorf("expected excluded=0, got %d", excluded)
@@ -641,24 +559,183 @@ func TestListReposForProject_SingleReposArchived(t *testing.T) {
 		AccessToken:      "token",
 		BitbucketURLBase: ts.URL + "/",
 		Exclusionlist:    utils.NewExclusionList(nil, nil),
-		SingleRepos:      "repo-archived",
+		Requested:        utils.NewRequestedRepos("repo-archived"),
 	}
 
-	archivedCount, emptyOrArchived, excluded, repos, err := listReposForProject(parms, "PROJ")
+	archivedCount, excluded, repos, err := listReposForProject(parms, "PROJ")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if archivedCount != 1 {
 		t.Errorf("expected archivedCount=1, got %d", archivedCount)
 	}
-	if emptyOrArchived != 0 {
-		t.Errorf("expected emptyOrArchived=0, got %d", emptyOrArchived)
-	}
 	if excluded != 0 {
 		t.Errorf("expected excluded=0, got %d", excluded)
 	}
 	if len(repos) != 0 {
 		t.Errorf("expected 0 repos, got %d", len(repos))
+	}
+}
+
+// forgetRecords drops what earlier tests recorded for the scan summary.
+func forgetRecords(t *testing.T) {
+	utils.PersistScanSummary(t.TempDir(), utils.ScanSummary{}, utils.BranchChoice{})
+}
+
+// TestReportsWhatCouldNotBeRead checks that a refused project and a mistyped repository are
+// recorded, and that an archived repository asked for by name is not taken for a mistyped one.
+func TestReportsWhatCouldNotBeRead(t *testing.T) {
+	t.Chdir(t.TempDir())
+	if err := os.MkdirAll("Results/config", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	forgetRecords(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch path := strings.TrimPrefix(r.URL.Path, "/2.0/"); {
+		case path == "workspaces/ws/projects":
+			fmt.Fprint(w, `{"values":[{"key":"PRJ"},{"key":"SECRET"}]}`)
+		case path == "repositories/ws" && strings.Contains(r.URL.Query().Get("q"), "SECRET"):
+			http.Error(w, "no access", http.StatusForbidden)
+		case path == "repositories/ws":
+			fmt.Fprint(w, `{"values":[{"slug":"web","mainbranch":{"name":"main"}},{"slug":"old","is_archived":true},{"slug":"older","is_archived":true}]}`)
+		case path == "repositories/ws/web" || path == "repositories/ws/old":
+			fmt.Fprint(w, `{"project":{"key":"PRJ"}}`)
+		case path == "repositories/ws/api" || path == "repositories/ws/lib":
+			fmt.Fprint(w, `{"project":{"key":"LEFTOUT"}}`)
+		case path == "repositories/ws/hidden":
+			fmt.Fprint(w, `{"project":{"key":"SECRET"}}`)
+		case strings.HasSuffix(path, "/refs/branches"):
+			fmt.Fprint(w, `{"values":[{"name":"main"}]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	exclusions := filepath.Join(t.TempDir(), "exclusions")
+	if err := os.WriteFile(exclusions, []byte("LEFTOUT\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	scan := func(repos string) *utils.ScanSummary {
+		t.Helper()
+		if _, err := GetProjectBitbucketListCloud(map[string]interface{}{
+			"Url": srv.URL + "/", "Baseapi": "bitbucket.org", "Apiver": "2.0", "AccessToken": "token",
+			"Users": "", "Workspace": "ws", "Organization": "ws", "Project": "", "Repos": repos, "Stats": false,
+			"Branch": "", "DefaultBranch": true, "SkipMissingBranch": false,
+		}, exclusions); err != nil {
+			t.Fatal(err)
+		}
+		return utils.LoadScanSummary("Results")
+	}
+
+	want := []utils.Unlisted{{Kind: "project", Name: "SECRET", Reason: "HTTP 403: no access"}}
+	if got := scan(""); !reflect.DeepEqual(got.Unlisted, want) || got.Scanned != 3 || got.Archived != 2 {
+		t.Errorf("every repository: summary = %+v, want %v unlisted, 3 scanned and 2 archived", *got, want)
+	}
+	if got := scan("web, old, typo"); len(got.Unlisted) != 0 || got.Archived != 1 || got.Analyzed != 2 {
+		t.Errorf("by name: summary = %+v, want 1 archived and 2 analyzed, the mistyped one included", *got)
+	}
+	if failed := utils.LoadSkippedRepos("Results"); len(failed) != 1 || failed[0].RepoSlug != "typo" {
+		t.Errorf("failed = %+v, want only the mistyped one", failed)
+	}
+	if got := scan("api, lib, web"); got.Scanned != 1 || len(utils.LoadSkippedRepos("Results")) != 0 {
+		t.Errorf("two in an excluded project: summary = %+v, failed = %+v, want web only", *got, utils.LoadSkippedRepos("Results"))
+	}
+	if got := scan("hidden, web"); !reflect.DeepEqual(got.Unlisted, want) || got.Analyzed != 2 {
+		t.Errorf("one in a refused project: summary = %+v, want %v unlisted and web still analyzed", *got, want)
+	}
+	if failed := utils.LoadSkippedRepos("Results"); len(failed) != 1 || failed[0].Reason != "not found in the projects that could be listed" {
+		t.Errorf("failed = %+v, want hidden, without blaming its name", failed)
+	}
+}
+
+// branchCases is what to count in the repositories of the branch tests, for each choice.
+var branchCases = map[string]struct {
+	choice utils.BranchChoice
+	want   map[string]string
+}{
+	"default branch": {utils.BranchChoice{},
+		map[string]string{"usual": "main", "no-branch": "trunk", "no-default": "master"}},
+	"named, or the default": {utils.BranchChoice{Name: "release/1"},
+		map[string]string{"usual": "release/1", "no-branch": "trunk", "no-default": "master"}},
+	"named, or skipped": {utils.BranchChoice{Name: "release/1", SkipMissing: true},
+		map[string]string{"usual": "release/1"}},
+}
+
+// TestRepositoryBranches lists a workspace whose repositories cover every way to answer the
+// question of which branch to count.
+func TestRepositoryBranches(t *testing.T) {
+	t.Chdir(t.TempDir())
+	if err := os.MkdirAll("Results/config", 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	forgetRecords(t)
+	branches := map[string][]string{
+		"usual":      {"release/1-old", "release/1", "main"},
+		"no-branch":  {"release/1-old", "trunk"},
+		"no-default": {"dev", "master"},
+		"empty":      {},
+	}
+	mainBranch := map[string]string{"usual": "main", "no-branch": "trunk", "no-default": "gone", "empty": "main", "refused": "main"}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path := strings.TrimPrefix(r.URL.Path, "/2.0/")
+		values := []map[string]any{}
+		switch path {
+		case "workspaces/ws/projects":
+			values = append(values, map[string]any{"key": "PRJ", "name": "Project"})
+		case "repositories/ws":
+			for slug, branch := range mainBranch {
+				values = append(values, map[string]any{"slug": slug, "mainbranch": map[string]string{"name": branch}, "project": map[string]string{"key": "PRJ"}})
+			}
+		default:
+			slug := strings.TrimSuffix(strings.TrimPrefix(path, "repositories/ws/"), "/refs/branches")
+			names, readable := branches[slug]
+			if !readable {
+				w.WriteHeader(http.StatusForbidden)
+				fmt.Fprint(w, `{"error":{"message":"Access denied"}}`)
+				return
+			}
+			for _, name := range names {
+				if q := r.URL.Query().Get("q"); q == "" || q == fmt.Sprintf("name=%q", name) {
+					values = append(values, map[string]any{"name": name})
+				}
+			}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"values": values})
+	}))
+	defer srv.Close()
+
+	for name, tc := range branchCases {
+		t.Run(name, func(t *testing.T) {
+			picked, err := GetProjectBitbucketListCloud(map[string]interface{}{
+				"Url": srv.URL + "/", "Baseapi": "bitbucket.org", "Apiver": "2.0", "AccessToken": "token",
+				"Users": "", "Workspace": "ws", "Organization": "ws", "Project": "", "Repos": "", "Stats": false,
+				"Branch": tc.choice.Name, "DefaultBranch": tc.choice.Name == "", "SkipMissingBranch": tc.choice.SkipMissing,
+			}, "0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := map[string]string{}
+			for _, branch := range picked {
+				got[branch.RepoSlug] = branch.MainBranch
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("branches = %v, want %v", got, tc.want)
+			}
+			// The one that cannot be read is among the analyzed until the reports subtract it.
+			summary := utils.LoadScanSummary("Results")
+			wantSkipped := 0
+			if tc.choice.SkipMissing {
+				wantSkipped = 2
+			}
+			if summary.Scanned != 5 || summary.Empty != 1 || summary.NoBranch != wantSkipped || summary.Analyzed != len(tc.want)+1 {
+				t.Errorf("summary = %+v", *summary)
+			}
+			if failed := utils.LoadSkippedRepos("Results"); len(failed) != 1 || !strings.Contains(failed[0].Reason, "Access denied") {
+				t.Errorf("repositories that could not be read = %+v, want the refused one with its reason", failed)
+			}
+		})
 	}
 }
 
@@ -680,7 +757,7 @@ func TestGetProjectBitbucketListCloudURLSlash(t *testing.T) {
 		_, err := GetProjectBitbucketListCloud(map[string]interface{}{
 			"Url": srv.URL + slash, "Baseapi": "bitbucket.org", "Apiver": "2.0", "AccessToken": "token",
 			"Users": "", "Workspace": "ws", "Organization": "ws", "Project": "", "Repos": "",
-			"Branch": "", "DefaultBranch": true, "Stats": false, "Period": float64(-1),
+			"Branch": "", "DefaultBranch": true, "Stats": false,
 		}, "0")
 		srv.Close()
 
@@ -718,7 +795,7 @@ func TestRefusedCredentialsAreReportedForEverySelection(t *testing.T) {
 				fmt.Fprint(w, reply.body)
 			}))
 
-			_, _, err := getProjectsToAnalyse("ws", selection[0], selection[1], "bad", "me@example.com", srv.URL+"/2.0/", utils.NewExclusionList(nil, nil))
+			_, _, err := getProjectsToAnalyse("ws", selection[0], utils.NewRequestedRepos(selection[1]), "bad", "me@example.com", srv.URL+"/2.0/", utils.NewExclusionList(nil, nil))
 			srv.Close()
 
 			if !errors.Is(err, reply.want) {

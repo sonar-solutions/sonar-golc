@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -17,21 +19,18 @@ import (
 )
 
 type ProjectBranch struct {
-	Org         string
-	ProjectKey  string
-	RepoSlug    string
-	MainBranch  string
-	LargestSize int
+	Org        string
+	ProjectKey string
+	RepoSlug   string
+	MainBranch string
 }
 
 type SummaryStats struct {
-	LargestRepo       string
-	LargestRepoBranch string
-	NbRepos           int
-	EmptyRepo         int
-	TotalExclude      int
-	TotalArchiv       int
-	TotalBranches     int
+	NbRepos      int
+	EmptyRepo    int
+	TotalExclude int
+	TotalArchiv  int
+	Analyzed     int
 }
 
 type AnalysisResult struct {
@@ -85,55 +84,9 @@ type ParamsProjectBitbucket struct {
 	Exclusionlist    *utils.ExclusionList
 	Excludeproject   int
 	Spin             *spinner.Spinner
-	Period           int
 	Stats            bool
-	DefaultB         bool
-	SingleRepos      string
-	SingleBranch     string
-}
-
-// matchesSingleRepos reports whether repoSlug is one of the repositories named
-// in the (comma-separated) SingleRepos field. Surrounding whitespace and blank
-// entries are ignored (e.g. "repo1, repo2 ,repo3").
-func matchesSingleRepos(singleRepos, repoSlug string) bool {
-	for _, name := range strings.Split(singleRepos, ",") {
-		if strings.TrimSpace(name) == repoSlug {
-			return true
-		}
-	}
-	return false
-}
-
-type Response1 struct {
-	Values  []FileInfo `json:"values"`
-	Pagelen int        `json:"pagelen"`
-	Page    int        `json:"page"`
-	Next    string     `json:"next"`
-}
-type FileInfo struct {
-	Path     string `json:"path"`
-	Commit   Commit `json:"commit"`
-	Type     string `json:"type"`
-	Size     int    `json:"size,omitempty"`
-	MimeType string `json:"mimetype,omitempty"`
-	Links    struct {
-		Self struct {
-			Href string `json:"href"`
-		} `json:"self"`
-	} `json:"links"`
-}
-type Commit struct {
-	Hash  string `json:"hash"`
-	Links struct {
-		Self struct {
-			Href string `json:"href"`
-		} `json:"self"`
-	} `json:"links"`
-	Type string `json:"type"`
-}
-
-type Reposize struct {
-	Size int `json:"size"`
+	Choice           utils.BranchChoice
+	Requested        utils.RequestedRepos
 }
 
 const PrefixMsg = "Get Projects..."
@@ -157,15 +110,13 @@ func isProjectExcluded(exclusionList *utils.ExclusionList, projectKey string) bo
 
 func GetProjectBitbucketListCloud(platformConfig map[string]interface{}, exclusionFile string) ([]ProjectBranch, error) {
 
-	var totalExclude, totalArchiv, emptyRepo, TotalBranches, exludedprojects int
+	var totalExclude, totalArchiv, emptyRepo, exludedprojects int
 	var nbRepos int
 
-	var largestRepoBranch, largesRepo string
 	var importantBranches []ProjectBranch
 	var projects []Projectc
 	var exclusionList *utils.ExclusionList
 	var err error
-	var totalSize int
 	loggers := utils.SharedLogger()
 
 	//	result := AnalysisResult{}
@@ -194,10 +145,10 @@ func GetProjectBitbucketListCloud(platformConfig map[string]interface{}, exclusi
 	client := bitbucket.NewOAuthbearerToken(accessToken)
 
 	project := platformConfig["Project"].(string)
-	repos := platformConfig["Repos"].(string)
+	requested := utils.NewRequestedRepos(platformConfig["Repos"].(string))
 	bitbucketURLBase := fmt.Sprintf("%s%s/", utils.ServerURL(platformConfig["Url"].(string)), platformConfig["Apiver"].(string))
 
-	projects, exludedprojects, err = getProjectsToAnalyse(platformConfig["Workspace"].(string), project, repos, accessToken, users, bitbucketURLBase, exclusionList)
+	projects, exludedprojects, err = getProjectsToAnalyse(platformConfig["Workspace"].(string), project, requested, accessToken, users, bitbucketURLBase, exclusionList)
 	if err != nil {
 		spin.Stop()
 		return nil, err
@@ -205,13 +156,12 @@ func GetProjectBitbucketListCloud(platformConfig map[string]interface{}, exclusi
 	spin.Stop()
 
 	params := getCommonParams(client, platformConfig, projects, exclusionList, exludedprojects, spin, bitbucketURLBase)
-	importantBranches, emptyRepo, nbRepos, TotalBranches, totalExclude, totalArchiv, err = getRepoAnalyse(params)
+	params.Requested = requested // it knows which ones are in an excluded project
+	importantBranches, emptyRepo, nbRepos, totalExclude, totalArchiv, err = getRepoAnalyse(params)
 	if err != nil {
 		spin.Stop()
 		return nil, err
 	}
-
-	largestRepoBranch, largesRepo = findLargestRepository(importantBranches, &totalSize)
 
 	result := AnalysisResult{
 		NumRepositories: nbRepos,
@@ -223,49 +173,27 @@ func GetProjectBitbucketListCloud(platformConfig map[string]interface{}, exclusi
 	}
 
 	stats := SummaryStats{
-		LargestRepo:       largesRepo,
-		LargestRepoBranch: largestRepoBranch,
-		NbRepos:           nbRepos,
-		EmptyRepo:         emptyRepo,
-		TotalExclude:      totalExclude,
-		TotalArchiv:       totalArchiv,
-		TotalBranches:     TotalBranches,
+		NbRepos:      nbRepos,
+		EmptyRepo:    emptyRepo,
+		TotalExclude: totalExclude,
+		TotalArchiv:  totalArchiv,
+		Analyzed:     len(importantBranches),
 	}
 
 	// Persist the per-run repository breakdown for the ResultsAll page and the
-	// global PDF report. Analyzed is the remainder after removing empty/excluded/
-	// archived (matches the printed summary line); Scanned is derived from the sum.
-	utils.PersistScanSummary("Results", utils.NewScanSummary("bitbucket", nbRepos-emptyRepo-totalExclude-totalArchiv, totalArchiv, emptyRepo, totalExclude, 0))
+	// global PDF report. Scanned is derived from the sum.
+	utils.PersistScanSummary("Results", utils.NewScanSummary("bitbucket", len(importantBranches), totalArchiv, emptyRepo, totalExclude, 0), params.Choice)
 
-	printSummary(params.Organization, stats)
+	printSummary(stats)
 
 	return importantBranches, nil
 }
 
-func findLargestRepository(importantBranches []ProjectBranch, totalSize *int) (string, string) {
-
-	var largestRepoBranch, largesRepo string
-	largestRepoSize := 0
-
-	for _, branch := range importantBranches {
-		if branch.LargestSize > largestRepoSize {
-			largestRepoSize = branch.LargestSize
-			largestRepoBranch = branch.MainBranch
-			largesRepo = branch.RepoSlug
-
-		}
-		*totalSize += branch.LargestSize
-	}
-	return largestRepoBranch, largesRepo
-}
-
-func printSummary(Org string, stats SummaryStats) {
+func printSummary(stats SummaryStats) {
 
 	loggers := utils.SharedLogger()
 
-	loggers.Infof("✅ The largest Repository is <%s> in the organization <%s> with the branch <%s> ", stats.LargestRepo, Org, stats.LargestRepoBranch)
-	loggers.Infof("✅ Total Repositories that will be analyzed: %d - Find empty : %d - Excluded : %d - Archived : %d", stats.NbRepos-stats.EmptyRepo-stats.TotalExclude-stats.TotalArchiv, stats.EmptyRepo, stats.TotalExclude, stats.TotalArchiv)
-	loggers.Infof("✅ Total Branches that will be analyzed: %d\n", stats.TotalBranches)
+	loggers.Infof("✅ Total Repositories that will be analyzed: %d - Find empty : %d - Excluded : %d - Archived : %d", stats.Analyzed, stats.EmptyRepo, stats.TotalExclude, stats.TotalArchiv)
 }
 
 func loadExclusionFileOrCreateNew(exclusionFile string) (*utils.ExclusionList, error) {
@@ -291,42 +219,6 @@ func getAuthHeader(users, accessToken string) string {
 	return "Bearer " + accessToken
 }
 
-func GetSize(parms ParamsProjectBitbucket, repo *bitbucket.Repository) (int, error) {
-
-	url := fmt.Sprintf("%srepositories/%s/%s/?fields=size", parms.BitbucketURLBase, parms.Workspace, repo.Slug)
-
-	req, err := http.NewRequest("GET", url, nil)
-	if err != nil {
-		return 0, err
-	}
-	req.Header.Set("Authorization", getAuthHeader(parms.Users, parms.AccessToken))
-
-	resp, err := utils.HTTPClient.Do(req)
-	if err != nil {
-		return 0, err
-	}
-	defer resp.Body.Close()
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return 0, err
-	}
-
-	if strings.Contains(string(body), "error") || strings.Contains(string(body), "size not found") {
-		// Branch does not exist, return nil response
-		return 0, nil
-	}
-
-	var Repostruct Reposize
-	err = json.Unmarshal(body, &Repostruct)
-	if err != nil {
-		return 0, err
-	}
-
-	return Repostruct.Size, nil
-
-}
-
 func getCommonParams(client *bitbucket.Client, platformConfig map[string]interface{}, project []Projectc, exclusionList *utils.ExclusionList, excludeproject int, spin *spinner.Spinner, bitbucketURLBase string) ParamsProjectBitbucket {
 	users := ""
 	if usersVal, ok := platformConfig["Users"]; ok && usersVal != nil {
@@ -347,11 +239,9 @@ func getCommonParams(client *bitbucket.Client, platformConfig map[string]interfa
 		Exclusionlist:    exclusionList,
 		Excludeproject:   excludeproject,
 		Spin:             spin,
-		Period:           int(platformConfig["Period"].(float64)),
 		Stats:            platformConfig["Stats"].(bool),
-		DefaultB:         platformConfig["DefaultBranch"].(bool),
-		SingleRepos:      platformConfig["Repos"].(string),
-		SingleBranch:     platformConfig["Branch"].(string),
+		Choice:           utils.BranchChoiceFromConfig(platformConfig),
+		Requested:        utils.NewRequestedRepos(platformConfig["Repos"].(string)),
 	}
 }
 
@@ -389,21 +279,21 @@ func getAllProjectsWithAuth(workspace, accessToken, users, bitbucketURLBase stri
 	var excludedCount int
 	loggers := utils.SharedLogger()
 
-	url := fmt.Sprintf("%sworkspaces/%s/projects", bitbucketURLBase, workspace)
+	address := fmt.Sprintf("%sworkspaces/%s/projects", bitbucketURLBase, workspace)
 
-	req, err := http.NewRequest("GET", url, nil)
+	req, err := http.NewRequest("GET", address, nil)
 	if err != nil {
 		return nil, 0, err
 	}
 	req.Header.Set("Authorization", getAuthHeader(users, accessToken))
 
-	loggers.Debugf(logRequestFmt, url)
+	loggers.Debugf(logRequestFmt, address)
 	resp, err := utils.HTTPClient.Do(req)
 	if err != nil {
 		return nil, 0, err
 	}
 	defer resp.Body.Close()
-	loggers.Debugf(logResponseFmt, url, resp.Status)
+	loggers.Debugf(logResponseFmt, address, resp.Status)
 
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
@@ -524,16 +414,16 @@ func bitbucketMessage(body []byte) string {
 	return strings.Join(strings.Fields(utils.CondenseHTMLError(string(body))), " ")
 }
 
-func getProjectsToAnalyse(workspace, project, repos, accessToken, users, bitbucketURLBase string, exclusionList *utils.ExclusionList) ([]Projectc, int, error) {
+func getProjectsToAnalyse(workspace, project string, requested utils.RequestedRepos, accessToken, users, bitbucketURLBase string, exclusionList *utils.ExclusionList) ([]Projectc, int, error) {
 	loggers := utils.SharedLogger()
 
 	switch {
 	case len(project) != 0:
 		return getSepecificProjectsWithAuth(workspace, project, accessToken, users, bitbucketURLBase, exclusionList)
-	case len(repos) != 0:
+	case !requested.All():
 		// Specific repositories without a project key: resolve each repository's
 		// project, so the per-project loop reaches it.
-		projects, excluded, err := getProjectsOfReposWithAuth(workspace, repos, accessToken, users, bitbucketURLBase, exclusionList)
+		projects, excluded, err := getProjectsOfReposWithAuth(workspace, requested, accessToken, users, bitbucketURLBase, exclusionList)
 		if err != nil {
 			loggers.Errorf("\r❌ Error Get Projects of Repositories:%v", err)
 		}
@@ -550,36 +440,36 @@ func getProjectsToAnalyse(workspace, project, repos, accessToken, users, bitbuck
 // getProjectsOfReposWithAuth returns the distinct projects holding the
 // comma-separated repository slugs. A repository that cannot be fetched is
 // logged and skipped; it is an error only when none of them can be.
-func getProjectsOfReposWithAuth(workspace, repoSlugs, accessToken, users, bitbucketURLBase string, exclusionList *utils.ExclusionList) ([]Projectc, int, error) {
+func getProjectsOfReposWithAuth(workspace string, requested utils.RequestedRepos, accessToken, users, bitbucketURLBase string, exclusionList *utils.ExclusionList) ([]Projectc, int, error) {
 	var projects []Projectc
 	var excludedCount int
 	seen := make(map[string]bool)
 	found := 0
 	loggers := utils.SharedLogger()
 
-	for _, repoSlug := range strings.Split(repoSlugs, ",") {
+	for _, repoSlug := range strings.Split(requested.String(), ",") {
 		repoSlug = strings.TrimSpace(repoSlug)
 		if repoSlug == "" {
 			continue
 		}
 
-		url := fmt.Sprintf("%srepositories/%s/%s?fields=project", bitbucketURLBase, workspace, repoSlug)
+		address := fmt.Sprintf("%srepositories/%s/%s?fields=project", bitbucketURLBase, workspace, repoSlug)
 
-		req, err := http.NewRequest("GET", url, nil)
+		req, err := http.NewRequest("GET", address, nil)
 		if err != nil {
 			return nil, 0, err
 		}
 		req.Header.Set("Authorization", getAuthHeader(users, accessToken))
 
-		loggers.Debugf(logRequestFmt, url)
+		loggers.Debugf(logRequestFmt, address)
 		resp, err := utils.HTTPClient.Do(req)
 		if err != nil {
-			loggers.Errorf("❌ Error fetching repository <%s>: %v", repoSlug, err)
+			utils.RecordFailedRepo(utils.RepoRef{Name: repoSlug}, "", err)
 			continue
 		}
 		body, err := io.ReadAll(resp.Body)
 		resp.Body.Close()
-		loggers.Debugf(logResponseFmt, url, resp.Status)
+		loggers.Debugf(logResponseFmt, address, resp.Status)
 
 		if err == nil && resp.StatusCode != http.StatusOK {
 			err = refusedRequestError(resp.StatusCode, body)
@@ -588,7 +478,7 @@ func getProjectsOfReposWithAuth(workspace, repoSlugs, accessToken, users, bitbuc
 			return nil, 0, err
 		}
 		if err != nil {
-			loggers.Errorf("❌ Error fetching repository <%s>: %v", repoSlug, err)
+			utils.RecordFailedRepo(utils.RepoRef{Name: repoSlug}, "", err)
 			continue
 		}
 
@@ -596,17 +486,22 @@ func getProjectsOfReposWithAuth(workspace, repoSlugs, accessToken, users, bitbuc
 			Project Projectc `json:"project"`
 		}
 		if err := json.Unmarshal(body, &repo); err != nil || repo.Project.Key == "" {
-			loggers.Errorf("❌ Error reading the project of repository <%s>", repoSlug)
+			utils.RecordFailedRepo(utils.RepoRef{Name: repoSlug}, "", errors.New("no project in the answer from Bitbucket"))
 			continue
 		}
 		found++
 
+		excluded := isProjectExcluded(exclusionList, repo.Project.Key)
+		if excluded {
+			loggers.Infof("⏭️  Skipping repo %s/%s: its project is excluded", repo.Project.Key, repoSlug)
+			requested.Wants(repoSlug) // found, so it must not be reported as missing
+		}
 		if seen[repo.Project.Key] {
 			continue
 		}
 		seen[repo.Project.Key] = true
 
-		if isProjectExcluded(exclusionList, repo.Project.Key) {
+		if excluded {
 			excludedCount++
 			continue
 		}
@@ -614,7 +509,7 @@ func getProjectsOfReposWithAuth(workspace, repoSlugs, accessToken, users, bitbuc
 	}
 
 	if found == 0 {
-		return nil, 0, fmt.Errorf("none of the requested repositories could be fetched: %s", repoSlugs)
+		return nil, 0, fmt.Errorf("none of the requested repositories could be fetched: %s", requested)
 	}
 	return projects, excludedCount, nil
 }
@@ -634,20 +529,22 @@ func getSepecificProjectsWithAuth(workspace, projectKeys, accessToken, users, bi
 			continue
 		}
 
-		url := fmt.Sprintf("%sworkspaces/%s/projects/%s", bitbucketURLBase, workspace, projectKey)
+		address := fmt.Sprintf("%sworkspaces/%s/projects/%s", bitbucketURLBase, workspace, projectKey)
 
-		req, err := http.NewRequest("GET", url, nil)
+		req, err := http.NewRequest("GET", address, nil)
 		if err != nil {
+			utils.RecordUnlisted("project", projectKey, err)
 			continue
 		}
 		req.Header.Set("Authorization", getAuthHeader(users, accessToken))
 
-		loggers.Debugf(logRequestFmt, url)
+		loggers.Debugf(logRequestFmt, address)
 		resp, err := utils.HTTPClient.Do(req)
 		if err != nil {
+			utils.RecordUnlisted("project", projectKey, err)
 			continue
 		}
-		loggers.Debugf(logResponseFmt, url, resp.Status)
+		loggers.Debugf(logResponseFmt, address, resp.Status)
 
 		if resp.StatusCode != http.StatusOK {
 			body, _ := io.ReadAll(resp.Body)
@@ -658,12 +555,14 @@ func getSepecificProjectsWithAuth(workspace, projectKeys, accessToken, users, bi
 		body, err := io.ReadAll(resp.Body)
 		resp.Body.Close()
 		if err != nil {
+			utils.RecordUnlisted("project", projectKey, err)
 			continue
 		}
 
 		var project Projectc
 		err = json.Unmarshal(body, &project)
 		if err != nil {
+			utils.RecordUnlisted("project", projectKey, err)
 			continue
 		}
 
@@ -713,18 +612,16 @@ func getSepecificProjects(client *bitbucket.Client, workspace, projectKeys strin
 	return projects, excludedCount, nil
 }
 
-func getRepoAnalyse(params ParamsProjectBitbucket) ([]ProjectBranch, int, int, int, int, int, error) {
+func getRepoAnalyse(params ParamsProjectBitbucket) ([]ProjectBranch, int, int, int, int, error) {
 
 	var emptyRepos = 0
 	var totalexclude = 0
 	var importantBranches []ProjectBranch
-	var NBRrepo, TotalBranches int
+	var NBRrepo int
 	var messageF = ""
 	loggers := utils.SharedLogger()
 	NBRrepos := 0
 	cptarchiv := 0
-
-	cpt := 1
 
 	message4 := "Repo(s)"
 
@@ -747,89 +644,84 @@ func getRepoAnalyse(params ParamsProjectBitbucket) ([]ProjectBranch, int, int, i
 		fmt.Print("\n")
 		loggers.Infof("\t🟢  Analyse Project: %s ", project.Name)
 
-		archivedCount, emptyOrArchivedCount, excludedCount, repos, err := listReposForProject(params, project.Key)
+		archivedCount, excludedCount, repos, err := listReposForProject(params, project.Key)
 		if err != nil {
-			if len(params.SingleRepos) == 0 {
-				loggers.Errorf("❌ Get Repos for each Project:%v", err)
-				spin1.Stop()
-				continue
-			} else {
-				errmessage := fmt.Sprintf(" Get Repo %s for Project %s %v", params.SingleRepos, project.Key, err)
-				spin1.Stop()
-				return importantBranches, emptyRepos, NBRrepos, TotalBranches, totalexclude, cptarchiv, fmt.Errorf("%s", errmessage)
-			}
+			utils.RecordUnlisted("project", project.Key, err)
+			spin1.Stop()
+			continue
 		}
-		emptyRepos = emptyRepos + emptyOrArchivedCount
 		cptarchiv = cptarchiv + archivedCount
 		totalexclude = totalexclude + excludedCount
 
 		spin1.Stop()
-		NBRrepo = len(repos) + emptyOrArchivedCount + archivedCount
-		if emptyOrArchivedCount > 0 || archivedCount > 0 {
-			loggers.Infof("\t  ✅ The number of %s found is: %d - Find empty: %d, archived: %d", message4, NBRrepo, emptyOrArchivedCount, archivedCount)
+		NBRrepo = len(repos) + archivedCount
+		if archivedCount > 0 {
+			loggers.Infof("\t  ✅ The number of %s found is: %d - Archived: %d", message4, NBRrepo, archivedCount)
 		} else {
 			loggers.Infof("\t  ✅ The number of %s found is: %d", message4, NBRrepo)
 		}
 
 		for _, repo := range repos {
 
-			largestRepoBranch, repobranches, brsize, err := analyzeRepoBranches(params, repo, cpt, spin1)
+			ref := utils.RepoRef{Org: project.Key, Name: repo.Slug}
+			branch, err := params.Choice.Pick(ref, repoBranches(params, repo))
+			if errors.Is(err, utils.ErrNoBranches) {
+				emptyRepos++
+			}
 			if err != nil {
-				largestRepoBranch = repo.Mainbranch.Name
-				brsize = 1
-				TotalBranches++
-			} else {
-				TotalBranches += len(repobranches)
+				continue
 			}
 
 			importantBranches = append(importantBranches, ProjectBranch{
-				Org:         params.Organization,
-				ProjectKey:  project.Key,
-				RepoSlug:    repo.Slug,
-				MainBranch:  largestRepoBranch,
-				LargestSize: brsize,
+				Org:        params.Organization,
+				ProjectKey: project.Key,
+				RepoSlug:   repo.Slug,
+				MainBranch: branch,
 			})
-
-			cpt++
+			loggers.Infof("\t\t✅ Repo %d: %s - Branch: %s", len(importantBranches), repo.Slug, branch)
 		}
 
 		NBRrepos += NBRrepo
 
 	}
 
-	return importantBranches, emptyRepos, NBRrepos, TotalBranches, totalexclude, cptarchiv, nil
+	params.Requested.RecordMissing(params.Excludeproject)
+	return importantBranches, emptyRepos, NBRrepos, totalexclude, cptarchiv, nil
 
 }
-func listReposForProject(parms ParamsProjectBitbucket, projectKey string) (int, int, int, []*bitbucket.Repository, error) {
+
+// listReposForProject returns the repositories to analyze. Which of them are empty is only
+// known once their branches are looked up, see repoBranches.
+func listReposForProject(parms ParamsProjectBitbucket, projectKey string) (int, int, []*bitbucket.Repository, error) {
 	var allRepos []*bitbucket.Repository
-	var archivedCount, excludedCount, emptyOrArchivedCount int
+	var archivedCount, excludedCount int
 	loggers := utils.SharedLogger()
 
 	// Use direct HTTP calls with Basic Auth support
-	url := fmt.Sprintf("%srepositories/%s?q=project.key=\"%s\"&pagelen=100", parms.BitbucketURLBase, parms.Workspace, projectKey)
+	address := fmt.Sprintf("%srepositories/%s?q=project.key=\"%s\"&pagelen=100", parms.BitbucketURLBase, parms.Workspace, projectKey)
 
-	for url != "" {
-		req, err := http.NewRequest("GET", url, nil)
+	for address != "" {
+		req, err := http.NewRequest("GET", address, nil)
 		if err != nil {
-			return 0, 0, 0, nil, err
+			return 0, 0, nil, err
 		}
 		req.Header.Set("Authorization", getAuthHeader(parms.Users, parms.AccessToken))
 
 		resp, err := utils.HTTPClient.Do(req)
 		if err != nil {
-			return 0, 0, 0, nil, err
+			return 0, 0, nil, err
 		}
 
 		if resp.StatusCode != http.StatusOK {
 			body, _ := io.ReadAll(resp.Body)
 			resp.Body.Close()
-			return 0, 0, 0, nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, string(body))
+			return 0, 0, nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, string(body))
 		}
 
 		body, err := io.ReadAll(resp.Body)
 		resp.Body.Close()
 		if err != nil {
-			return 0, 0, 0, nil, err
+			return 0, 0, nil, err
 		}
 
 		var reposResponse struct {
@@ -862,13 +754,16 @@ func listReposForProject(parms ParamsProjectBitbucket, projectKey string) (int, 
 
 		err = json.Unmarshal(body, &reposResponse)
 		if err != nil {
-			return 0, 0, 0, nil, err
+			return 0, 0, nil, err
 		}
 
 		// Convert to bitbucket.Repository format
 		var reposResItems []bitbucket.Repository
 		for _, repo := range reposResponse.Values {
 			if repo.IsArchived {
+				if !parms.Requested.Wants(repo.Slug) {
+					continue
+				}
 				loggers.Debugf("→ repo %s/%s: skipped (archived)", projectKey, repo.Slug)
 				archivedCount++
 				utils.RecordNotCounted(utils.NotCountedArchived, projectKey, repo.Slug, repo.UpdatedOn)
@@ -896,309 +791,114 @@ func listReposForProject(parms ParamsProjectBitbucket, projectKey string) (int, 
 			Size:    int32(reposResponse.Size),
 		}
 
-		eoc, exc, repos, err := listRepos(parms, projectKey, reposRes)
-		if err != nil {
-			return 0, 0, 0, nil, err
-		}
-		emptyOrArchivedCount += eoc
-		excludedCount += exc
+		excluded, repos := listRepos(parms, projectKey, reposRes)
+		excludedCount += excluded
 		allRepos = append(allRepos, repos...)
 
-		url = reposResponse.Next
+		address = reposResponse.Next
 	}
 
-	return archivedCount, emptyOrArchivedCount, excludedCount, allRepos, nil
+	return archivedCount, excludedCount, allRepos, nil
 }
 
-func listRepos(parms ParamsProjectBitbucket, projectKey string, reposRes *bitbucket.RepositoriesRes) (int, int, []*bitbucket.Repository, error) {
+// listRepos keeps the repositories of a page that are not excluded and, when specific
+// repositories were requested (comma-separated), only those.
+func listRepos(parms ParamsProjectBitbucket, projectKey string, reposRes *bitbucket.RepositoriesRes) (int, []*bitbucket.Repository) {
 	var allRepos []*bitbucket.Repository
-	var excludedCount, emptyOrArchivedCount int
+	var excludedCount int
 	loggers := utils.SharedLogger()
 
-	if len(parms.SingleRepos) == 0 {
-
-		for _, repo := range reposRes.Items {
-			repoCopy := repo
-			if isRepoExcluded(parms.Exclusionlist, projectKey, repo.Slug) {
-				loggers.Debugf("→ repo %s/%s: skipped (excluded)", projectKey, repo.Slug)
-				excludedCount++
-				continue
-			}
-
-			isEmpty, err := isRepositoryEmpty(parms.Workspace, repo.Slug, repo.Mainbranch.Name, parms.AccessToken, parms.Users, parms.BitbucketURLBase)
-			if err != nil {
-				loggers.Errorf("❌ Error when Testing if repo is empty %s: %v\n", repo.Slug, err)
-			}
-			if isEmpty {
-				loggers.Debugf("→ repo %s/%s: skipped (empty)", projectKey, repo.Slug)
-				emptyOrArchivedCount++
-				utils.RecordNotCounted(utils.NotCountedEmpty, projectKey, repo.Slug, time.Time{})
-				continue
-			}
-			loggers.Debugf("→ repo %s/%s: analyzing", projectKey, repo.Slug)
-			allRepos = append(allRepos, &repoCopy)
+	for _, repo := range reposRes.Items {
+		if !parms.Requested.Wants(repo.Slug) {
+			continue
 		}
-	} else {
-
-		// One or more specific repositories were requested (comma-separated).
-		// Collect every matching repo in this page; skip (don't abort) any that
-		// are excluded or empty so the remaining requested repos still analyze.
-		for _, repo := range reposRes.Items {
-
-			if !matchesSingleRepos(parms.SingleRepos, repo.Slug) {
-				continue
-			}
-			repoCopy := repo
-
-			if isRepoExcluded(parms.Exclusionlist, projectKey, repo.Slug) {
-				loggers.Infof(" - Skipping analysis for Repo %s , it is excluded", repo.Slug)
-				excludedCount++
-				continue
-			}
-
-			isEmpty, err := isRepositoryEmpty(parms.Workspace, repo.Slug, repo.Mainbranch.Name, parms.AccessToken, parms.Users, parms.BitbucketURLBase)
-			if err != nil {
-				loggers.Errorf("❌ Error when Testing if repo is empty %s: %v\n", repo.Slug, err)
-			}
-			if isEmpty {
-				loggers.Infof(" - Skipping analysis for Repo %s , it is empty", repo.Slug)
-				emptyOrArchivedCount++
-				utils.RecordNotCounted(utils.NotCountedEmpty, projectKey, repo.Slug, time.Time{})
-				continue
-			}
-
-			allRepos = append(allRepos, &repoCopy)
+		if isRepoExcluded(parms.Exclusionlist, projectKey, repo.Slug) {
+			loggers.Infof("⏭️  Skipping repo %s/%s: excluded", projectKey, repo.Slug)
+			excludedCount++
+			continue
 		}
+		loggers.Debugf("→ repo %s/%s: analyzing", projectKey, repo.Slug)
+		allRepos = append(allRepos, &repo)
 	}
-	return emptyOrArchivedCount, excludedCount, allRepos, nil
+	return excludedCount, allRepos
 }
 
-// Test is Repository is empty
-func isRepositoryEmpty(workspace, repoSlug, mainbranch, accessToken, users, bitbucketURLBase string) (bool, error) {
-
-	urlMain := fmt.Sprintf("%srepositories/%s/%s/src/%s/?pagelen=100", bitbucketURLBase, workspace, repoSlug, mainbranch)
-
-	filesResp, err := fetchFiles(urlMain, accessToken, users)
-	if err != nil {
-		return false, fmt.Errorf("❌ Error when testing if repo: %s is empty - Function: %s - %v", repoSlug, "getbibucket-isRepositoryEmpty", err)
+// repoBranches looks up the branches of one repository.
+func repoBranches(parms ParamsProjectBitbucket, repo *bitbucket.Repository) utils.BranchSource {
+	hasBranch := func(name string) (bool, error) {
+		// The query compares the whole name; %q keeps a quote in it from ending it early.
+		names, err := fetchBranches(parms, repo.Slug, url.Values{"q": {fmt.Sprintf("name=%q", name)}})
+		return slices.Contains(names, name), err
 	}
-
-	if filesResp == nil {
-		urlMaster := fmt.Sprintf("%srepositories/%s/%s/src/master/?pagelen=100", bitbucketURLBase, workspace, repoSlug)
-		filesResp, err = fetchFiles(urlMaster, accessToken, users)
-		if err != nil {
-			return false, fmt.Errorf("❌ Error when testing if repo: %s is empty - Function: %s - %v", repoSlug, "getbibucket-isRepositoryEmpty", err)
-		}
+	return utils.BranchFuncs{
+		Default: func() (string, error) {
+			name := repo.Mainbranch.Name
+			if name == "" {
+				return "", nil
+			}
+			// Bitbucket also names the main branch of an empty repository.
+			found, err := hasBranch(name)
+			if !found {
+				name = ""
+			}
+			return name, err
+		},
+		Has:  hasBranch,
+		List: func() ([]string, error) { return fetchBranches(parms, repo.Slug, url.Values{}) },
 	}
-
-	// Check if filesResp is still nil after both attempts
-	if filesResp == nil {
-		// If both main branch and master branch calls returned nil, consider repository as empty or inaccessible
-		return true, nil
-	}
-
-	if len(filesResp.Values) == 0 {
-		return true, nil
-	}
-
-	return false, nil
 }
 
-func fetchFiles(url, accessToken, users string) (*Response1, error) {
-	req, err := http.NewRequest("GET", url, nil)
-	if err != nil {
-		return nil, err
+// fetchBranches returns the names of the branches a query selects, or of all of them.
+func fetchBranches(parms ParamsProjectBitbucket, repoSlug string, query url.Values) ([]string, error) {
+	var names []string
+	query.Set("pagelen", "100")
+	query.Set("fields", "values.name,next")
+	next := fmt.Sprintf("%srepositories/%s/%s/refs/branches?%s", parms.BitbucketURLBase, parms.Workspace, repoSlug, query.Encode())
+	for next != "" {
+		var page struct {
+			Values []struct {
+				Name string `json:"name"`
+			} `json:"values"`
+			Next string `json:"next"`
+		}
+		if err := fetchJSON(parms, next, &page); err != nil {
+			return nil, err
+		}
+		for _, branch := range page.Values {
+			names = append(names, branch.Name)
+		}
+		next = page.Next
 	}
-	req.Header.Set("Authorization", getAuthHeader(users, accessToken))
+	return names, nil
+}
 
+// fetchJSON sends an authenticated GET request and decodes the reply into result. Any
+// status other than 200 is an error.
+func fetchJSON(parms ParamsProjectBitbucket, address string, result any) error {
+	loggers := utils.SharedLogger()
+
+	req, err := http.NewRequest(http.MethodGet, address, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", getAuthHeader(parms.Users, parms.AccessToken))
+
+	loggers.Debugf(logRequestFmt, address)
 	resp, err := utils.HTTPClient.Do(req)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer resp.Body.Close()
+	loggers.Debugf(logResponseFmt, address, resp.Status)
 
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, err
+		return err
 	}
-
-	if strings.Contains(string(body), "error") || strings.Contains(string(body), "Commit not found") {
-		// Branch does not exist, return nil response
-		return nil, nil
+	if resp.StatusCode != http.StatusOK {
+		return refusedRequestError(resp.StatusCode, body)
 	}
-
-	var filesResp Response1
-	err = json.Unmarshal(body, &filesResp)
-	if err != nil {
-		return nil, err
-	}
-
-	return &filesResp, nil
-}
-
-func analyzeRepoBranches(parms ParamsProjectBitbucket, repo *bitbucket.Repository, cpt int, spin1 *spinner.Spinner) (string, []*bitbucket.RepositoryBranch, int, error) {
-
-	var repoBranches []*bitbucket.RepositoryBranch
-	var largestRepoBranch string
-	var err error
-	var brsize, nbrbranche int
-	loggers := utils.SharedLogger()
-
-	spin1.Prefix = "\r Analyzing branches"
-	spin1.Start()
-
-	if parms.DefaultB || len(parms.SingleBranch) != 0 {
-		var branchName string
-		if parms.DefaultB {
-			branchName = repo.Mainbranch.Name
-		} else if len(parms.SingleBranch) != 0 {
-			branchName = parms.SingleBranch
-		}
-		repoBranches, largestRepoBranch, brsize, err = getSingleBranches(parms, branchName, repo.Slug, spin1)
-		if err != nil {
-			spin1.Stop()
-			return "", nil, 0, err
-		}
-		nbrbranche = 1
-
-	} else {
-		repoBranches, err := getAllBranches(parms.Client, parms.Workspace, repo.Slug)
-		if err != nil {
-			spin1.Stop()
-			return "", nil, 0, err
-		}
-
-		// Determine the largest branch based on the number of commits
-		largestRepoBranch, brsize = determineLargestBranch(parms, repo, repoBranches)
-		nbrbranche = len(repoBranches)
-
-	}
-
-	spin1.Stop()
-
-	// Print analysis summary
-	loggers.Infof("\t\t✅ Repo %d: %s - Number of branches: %d - Largest Branch: %s", cpt, repo.Slug, nbrbranche, largestRepoBranch)
-
-	return largestRepoBranch, repoBranches, brsize, nil
-}
-
-func getSingleBranches(parms ParamsProjectBitbucket, singlebranch, repoSlug string, spin1 *spinner.Spinner) ([]*bitbucket.RepositoryBranch, string, int, error) {
-
-	var repoBranches1 []*bitbucket.RepositoryBranch
-
-	branchesRes1, err := parms.Client.Repositories.Repository.ListBranches(&bitbucket.RepositoryBranchOptions{
-		Owner:      parms.Workspace,
-		RepoSlug:   repoSlug,
-		BranchName: singlebranch,
-	})
-	if err != nil {
-		spin1.Stop()
-		return repoBranches1, "", 0, err
-	}
-	for _, branch := range branchesRes1.Branches {
-		branchCopy := branch
-		repoBranches1 = append(repoBranches1, &branchCopy)
-	}
-
-	return repoBranches1, singlebranch, 1, nil
-
-}
-
-func getAllBranches(client *bitbucket.Client, workspace, repoSlug string) ([]*bitbucket.RepositoryBranch, error) {
-	var allBranches []*bitbucket.RepositoryBranch
-	options := &bitbucket.RepositoryBranchOptions{
-		Owner:    workspace,
-		RepoSlug: repoSlug,
-		Pagelen:  100,
-	}
-	page := 1
-
-	for {
-		// Set the page number for pagination
-		options.PageNum = page
-
-		// Get a page of branches for the repository
-		branchesRes, err := client.Repositories.Repository.ListBranches(options)
-		if err != nil {
-			return nil, err
-		}
-
-		// Convert branchesRes.Values to []*bitbucket.RepositoryBranch
-		for i := range branchesRes.Branches {
-			branch := branchesRes.Branches[i]
-			allBranches = append(allBranches, &branch)
-		}
-
-		// Check if there are more pages to fetch
-		if len(branchesRes.Branches) < options.Pagelen {
-			break
-		}
-
-		page++
-	}
-
-	return allBranches, nil
-}
-func determineLargestBranch(parms ParamsProjectBitbucket, repo *bitbucket.Repository, branches []*bitbucket.RepositoryBranch) (string, int) {
-	var largestRepoBranch string
-	var maxCommits, branchSize int
-	loggers := utils.SharedLogger()
-
-	for _, branch := range branches {
-		commits, err := getCommitsForLastMonth(parms.Client, parms.Workspace, repo.Slug, branch.Name, parms.Period)
-		if err != nil {
-			loggers.Errorf("❌ Error getting commits for branch %s: %v\n", branch.Name, err)
-			continue
-		}
-		if len(commits) == 0 {
-			branchSize, _ = GetSize(parms, repo)
-		} else {
-			branchSize = len(commits)
-		}
-
-		if branchSize > maxCommits {
-			maxCommits = branchSize
-			largestRepoBranch = branch.Name
-		}
-	}
-
-	// If no branch has commits, use the default main branch
-	if largestRepoBranch == "" {
-		largestRepoBranch = repo.Mainbranch.Name
-	}
-
-	return largestRepoBranch, branchSize
-}
-
-func getCommitsForLastMonth(client *bitbucket.Client, workspace, repoSlug, branchName string, periode int) ([]interface{}, error) {
-	now := time.Now()
-	lastMonth := now.AddDate(0, -periode, 0)
-	loggers := utils.SharedLogger()
-
-	commits, err := client.Repositories.Commits.GetCommits(&bitbucket.CommitsOptions{
-		Owner:       workspace,
-		RepoSlug:    repoSlug,
-		Branchortag: branchName,
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	var recentCommits []interface{}
-	for _, commit := range commits.(map[string]interface{})["values"].([]interface{}) {
-		dateStr := commit.(map[string]interface{})["date"].(string)
-		commitDate, err := time.Parse(time.RFC3339, dateStr)
-		if err != nil {
-			loggers.Errorf("❌ Error parsing commit date: %v\n", err)
-			continue
-		}
-
-		if commitDate.After(lastMonth) {
-			recentCommits = append(recentCommits, commit)
-		}
-	}
-
-	return recentCommits, nil
+	return json.Unmarshal(body, result)
 }
 
 func SaveResult(result AnalysisResult) error {
