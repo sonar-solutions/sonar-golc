@@ -36,8 +36,8 @@ func TestMissingRepositoriesAreSavedWithTheSummary(t *testing.T) {
 	requested := NewRequestedRepos("web, typo, locked, typo")
 	requested.Wants("web")
 	RecordFailedRepo(RepoRef{Org: "acme", Name: "locked"}, "", errors.New("HTTP 403:\n  no access"))
-	requested.RecordMissing()
-	NewRequestedRepos("").RecordMissing()
+	requested.RecordMissing(0)
+	NewRequestedRepos("").RecordMissing(0)
 	RecordUnlisted("group", "mistyped", errors.New("GET https://gitlab.example.com/api/v4/groups/mistyped: 404\nGroup Not Found"))
 
 	base := t.TempDir()
@@ -77,12 +77,24 @@ func TestRenderUnlistedSection(t *testing.T) {
 
 func TestReasonForLeavesTheAddressOut(t *testing.T) {
 	for in, want := range map[string]string{
-		`Get "https://example.com/a?b=c": dial tcp: no such host`: "dial tcp: no such host",
-		"GET https://api.github.com/repos/a/b: 404 Not Found []":  "404 Not Found []",
+		`Get "https://example.com/a?b=c": dial tcp: no such host`:    "dial tcp: no such host",
+		"GET https://api.github.com/repos/a/b: 404 Not Found []":     "404 Not Found []",
+		`cannot read its branches: Get "https://example.com/x": EOF`: "cannot read its branches: EOF",
 		"HTTP 403: no access": "HTTP 403: no access",
 	} {
 		if got := reasonFor(errors.New(in)); got != want {
 			t.Errorf("reasonFor(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+func TestMissingRepositoryMayBeInAProjectNotRead(t *testing.T) {
+	takeDiscoveryRecords()
+	NewRequestedRepos("a").RecordMissing(1)
+	RecordUnlisted("project", "secret", errors.New("HTTP 403"))
+	NewRequestedRepos("b").RecordMissing(1)
+	failed := takeDiscoveryRecords().failed
+	if len(failed) != 2 || failed[0].Reason != errNotInCountedProjects.Error() || failed[1].Reason != errNotInListedProjects.Error() {
+		t.Errorf("failed = %+v, want a excluded and b not listed as the possible reasons", failed)
 	}
 }

@@ -37,8 +37,8 @@ func RecordFailedRepo(repo RepoRef, branch string, cause error) {
 	})
 }
 
-// requestPrefix is the address an API client puts before what went wrong.
-var requestPrefix = regexp.MustCompile(`(?i)^get "?https?://[^" ]+"?: `)
+// requestPrefix is the address an API client puts before what went wrong, wherever it is.
+var requestPrefix = regexp.MustCompile(`(?i)\bget "?https?://[^" ]+"?: `)
 
 // reasonFor puts an error on one line, without the address: the reports have little room, and
 // the log keeps it.
@@ -46,7 +46,11 @@ func reasonFor(err error) string {
 	return requestPrefix.ReplaceAllString(strings.Join(strings.Fields(err.Error()), " "), "")
 }
 
-var errRepoNotFound = errors.New("not found. Check its name, and that the token can read it")
+var (
+	errRepoNotFound         = errors.New("not found. Check its name, and that the token can read it")
+	errNotInListedProjects  = errors.New("not found in the projects that could be listed")
+	errNotInCountedProjects = errors.New("not found in the projects that are not excluded")
+)
 
 // RequestedRepos are the repositories the user asked for by name. It remembers which ones a
 // listing contained, to report the others. The zero value asks for every repository.
@@ -85,15 +89,28 @@ func (r RequestedRepos) Wants(name string) bool {
 }
 
 // RecordMissing records the repositories no listing contained, unless what went wrong with
-// them is already recorded.
-func (r RequestedRepos) RecordMissing() {
+// them is already recorded. They may be in a project that could not be listed, or in one of
+// the excluded projects, so the reason does not blame the name when there are any.
+func (r RequestedRepos) RecordMissing(excludedProjects int) {
+	reason := errRepoNotFound
+	if anyUnlisted() {
+		reason = errNotInListedProjects
+	} else if excludedProjects > 0 {
+		reason = errNotInCountedProjects
+	}
 	for _, name := range strings.Split(r.list, ",") {
 		name = strings.TrimSpace(name)
 		if seen, requested := r.seen[name]; seen || !requested || hasFailed(name) {
 			continue
 		}
-		RecordFailedRepo(RepoRef{Name: name}, "", errRepoNotFound)
+		RecordFailedRepo(RepoRef{Name: name}, "", reason)
 	}
+}
+
+func anyUnlisted() bool {
+	discovery.Lock()
+	defer discovery.Unlock()
+	return len(discovery.unlisted) > 0
 }
 
 func hasFailed(name string) bool {

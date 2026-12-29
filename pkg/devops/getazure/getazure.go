@@ -436,15 +436,9 @@ func getRepoAnalyse(ctx context.Context, params ParamsProjectAzure, gitClient gi
 		archivedCount, excludedCount, repos, err := listReposForProject(ctx, params, *project.Name, gitClient)
 
 		if err != nil {
-			if params.Requested.All() {
-				utils.RecordUnlisted("project", *project.Name, err)
-				spin1.Stop()
-				continue
-			} else {
-				errmessage := fmt.Sprintf(" Get Repo %s for Project %s %v", params.Requested, *project.Name, err)
-				spin1.Stop()
-				return importantBranches, emptyRepos, NBRrepos, totalexclude, cptarchiv, fmt.Errorf("%s", errmessage)
-			}
+			utils.RecordUnlisted("project", *project.Name, err)
+			spin1.Stop()
+			continue
 		}
 
 		// Accumulate into the function-level counters. Using distinct local names
@@ -486,7 +480,7 @@ func getRepoAnalyse(ctx context.Context, params ParamsProjectAzure, gitClient gi
 
 	}
 
-	params.Requested.RecordMissing()
+	params.Requested.RecordMissing(params.Excludeproject)
 	return importantBranches, emptyRepos, NBRrepos, totalexclude, cptarchiv, nil
 
 }

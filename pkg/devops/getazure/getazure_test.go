@@ -162,8 +162,10 @@ func TestReportsWhatCouldNotBeRead(t *testing.T) {
 	}
 	fc.refused = "secret"
 	want := []utils.Unlisted{{Kind: "project", Name: "secret", Reason: "access denied"}}
-	if got := scan("", "open", "secret"); !reflect.DeepEqual(got.Unlisted, want) {
-		t.Errorf("unlisted = %v, want %v", got.Unlisted, want)
+	for _, repos := range []string{"", "web, typo"} {
+		if got := scan(repos, "secret", "open"); !reflect.DeepEqual(got.Unlisted, want) {
+			t.Errorf("Repos=%q: unlisted = %v, want %v", repos, got.Unlisted, want)
+		}
 	}
 }
 

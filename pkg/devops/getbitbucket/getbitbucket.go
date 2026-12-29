@@ -145,10 +145,10 @@ func GetProjectBitbucketListCloud(platformConfig map[string]interface{}, exclusi
 	client := bitbucket.NewOAuthbearerToken(accessToken)
 
 	project := platformConfig["Project"].(string)
-	repos := platformConfig["Repos"].(string)
+	requested := utils.NewRequestedRepos(platformConfig["Repos"].(string))
 	bitbucketURLBase := fmt.Sprintf("%s%s/", utils.ServerURL(platformConfig["Url"].(string)), platformConfig["Apiver"].(string))
 
-	projects, exludedprojects, err = getProjectsToAnalyse(platformConfig["Workspace"].(string), project, repos, accessToken, users, bitbucketURLBase, exclusionList)
+	projects, exludedprojects, err = getProjectsToAnalyse(platformConfig["Workspace"].(string), project, requested, accessToken, users, bitbucketURLBase, exclusionList)
 	if err != nil {
 		spin.Stop()
 		return nil, err
@@ -156,6 +156,7 @@ func GetProjectBitbucketListCloud(platformConfig map[string]interface{}, exclusi
 	spin.Stop()
 
 	params := getCommonParams(client, platformConfig, projects, exclusionList, exludedprojects, spin, bitbucketURLBase)
+	params.Requested = requested // it knows which ones are in an excluded project
 	importantBranches, emptyRepo, nbRepos, totalExclude, totalArchiv, err = getRepoAnalyse(params)
 	if err != nil {
 		spin.Stop()
@@ -413,16 +414,16 @@ func bitbucketMessage(body []byte) string {
 	return strings.Join(strings.Fields(utils.CondenseHTMLError(string(body))), " ")
 }
 
-func getProjectsToAnalyse(workspace, project, repos, accessToken, users, bitbucketURLBase string, exclusionList *utils.ExclusionList) ([]Projectc, int, error) {
+func getProjectsToAnalyse(workspace, project string, requested utils.RequestedRepos, accessToken, users, bitbucketURLBase string, exclusionList *utils.ExclusionList) ([]Projectc, int, error) {
 	loggers := utils.SharedLogger()
 
 	switch {
 	case len(project) != 0:
 		return getSepecificProjectsWithAuth(workspace, project, accessToken, users, bitbucketURLBase, exclusionList)
-	case len(repos) != 0:
+	case !requested.All():
 		// Specific repositories without a project key: resolve each repository's
 		// project, so the per-project loop reaches it.
-		projects, excluded, err := getProjectsOfReposWithAuth(workspace, repos, accessToken, users, bitbucketURLBase, exclusionList)
+		projects, excluded, err := getProjectsOfReposWithAuth(workspace, requested, accessToken, users, bitbucketURLBase, exclusionList)
 		if err != nil {
 			loggers.Errorf("\r❌ Error Get Projects of Repositories:%v", err)
 		}
@@ -439,14 +440,14 @@ func getProjectsToAnalyse(workspace, project, repos, accessToken, users, bitbuck
 // getProjectsOfReposWithAuth returns the distinct projects holding the
 // comma-separated repository slugs. A repository that cannot be fetched is
 // logged and skipped; it is an error only when none of them can be.
-func getProjectsOfReposWithAuth(workspace, repoSlugs, accessToken, users, bitbucketURLBase string, exclusionList *utils.ExclusionList) ([]Projectc, int, error) {
+func getProjectsOfReposWithAuth(workspace string, requested utils.RequestedRepos, accessToken, users, bitbucketURLBase string, exclusionList *utils.ExclusionList) ([]Projectc, int, error) {
 	var projects []Projectc
 	var excludedCount int
 	seen := make(map[string]bool)
 	found := 0
 	loggers := utils.SharedLogger()
 
-	for _, repoSlug := range strings.Split(repoSlugs, ",") {
+	for _, repoSlug := range strings.Split(requested.String(), ",") {
 		repoSlug = strings.TrimSpace(repoSlug)
 		if repoSlug == "" {
 			continue
@@ -490,12 +491,17 @@ func getProjectsOfReposWithAuth(workspace, repoSlugs, accessToken, users, bitbuc
 		}
 		found++
 
+		excluded := isProjectExcluded(exclusionList, repo.Project.Key)
+		if excluded {
+			loggers.Infof("⏭️  Skipping repo %s/%s: its project is excluded", repo.Project.Key, repoSlug)
+			requested.Wants(repoSlug) // found, so it must not be reported as missing
+		}
 		if seen[repo.Project.Key] {
 			continue
 		}
 		seen[repo.Project.Key] = true
 
-		if isProjectExcluded(exclusionList, repo.Project.Key) {
+		if excluded {
 			excludedCount++
 			continue
 		}
@@ -503,7 +509,7 @@ func getProjectsOfReposWithAuth(workspace, repoSlugs, accessToken, users, bitbuc
 	}
 
 	if found == 0 {
-		return nil, 0, fmt.Errorf("none of the requested repositories could be fetched: %s", repoSlugs)
+		return nil, 0, fmt.Errorf("none of the requested repositories could be fetched: %s", requested)
 	}
 	return projects, excludedCount, nil
 }
@@ -640,15 +646,9 @@ func getRepoAnalyse(params ParamsProjectBitbucket) ([]ProjectBranch, int, int, i
 
 		archivedCount, excludedCount, repos, err := listReposForProject(params, project.Key)
 		if err != nil {
-			if params.Requested.All() {
-				utils.RecordUnlisted("project", project.Key, err)
-				spin1.Stop()
-				continue
-			} else {
-				errmessage := fmt.Sprintf(" Get Repo %s for Project %s %v", params.Requested, project.Key, err)
-				spin1.Stop()
-				return importantBranches, emptyRepos, NBRrepos, totalexclude, cptarchiv, fmt.Errorf("%s", errmessage)
-			}
+			utils.RecordUnlisted("project", project.Key, err)
+			spin1.Stop()
+			continue
 		}
 		cptarchiv = cptarchiv + archivedCount
 		totalexclude = totalexclude + excludedCount
@@ -685,7 +685,7 @@ func getRepoAnalyse(params ParamsProjectBitbucket) ([]ProjectBranch, int, int, i
 
 	}
 
-	params.Requested.RecordMissing()
+	params.Requested.RecordMissing(params.Excludeproject)
 	return importantBranches, emptyRepos, NBRrepos, totalexclude, cptarchiv, nil
 
 }
