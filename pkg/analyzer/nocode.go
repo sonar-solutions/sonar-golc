@@ -1,6 +1,8 @@
 package analyzer
 
 import (
+	"bufio"
+	"io"
 	"os"
 	"regexp"
 	"strings"
@@ -20,9 +22,7 @@ func holdsNoCode(path, language string) bool {
 	switch language {
 	case "PHP":
 		// .inc is also used by COBOL, C++ and others, and a .php file can be plain HTML.
-		found, err := hasPHPTag(path)
-
-		return err == nil && !found
+		return !mayHoldPHP(path)
 	case "Apex":
 		// VB6 classes share .cls with Apex. SonarQube gives the suffix to Apex, whose
 		// analyzer cannot read them.
@@ -34,9 +34,21 @@ func holdsNoCode(path, language string) bool {
 	}
 }
 
-// hasPHPTag reports whether a file opens PHP anywhere.
-func hasPHPTag(path string) (bool, error) {
-	content, err := os.ReadFile(path)
+// mayHoldPHP reports whether a file opens PHP anywhere, reading no further than the first
+// tag. It is also true for a file that cannot be read to its end. MatchReader takes a read
+// error for the end of the file, so only one more read tells the two apart.
+func mayHoldPHP(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return true
+	}
+	defer f.Close()
 
-	return rePHPTag.Match(content), err
+	reader := bufio.NewReader(f)
+	if rePHPTag.MatchReader(reader) {
+		return true
+	}
+	_, err = reader.ReadByte()
+
+	return err != io.EOF
 }
