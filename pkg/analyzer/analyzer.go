@@ -25,11 +25,9 @@ type FileMetadata struct {
 func NewAnalyzer(
 	path string,
 	excludePaths []string,
-	excludeExtensions map[string]bool,
-	includeExtensions map[string]bool,
+	excludeExtensions, includeExtensions map[string]bool,
 	extensions map[string]string,
-	excludeFolderKeywords []string,
-	excludeFilePatterns []string,
+	excludeFolderKeywords, excludeFilePatterns []string,
 ) *Analyzer {
 	return &Analyzer{
 		SupportedExtensions:   NormalizeExtensions(extensions),
@@ -154,7 +152,7 @@ func dockerfileVariant(base string) (string, bool) {
 	return "", false
 }
 
-func (a *Analyzer) canAdd(path string, extension string) bool {
+func (a *Analyzer) canAdd(path, extension string) bool {
 	// Exact prefix-based path exclusion (legacy behaviour, still supported)
 	for _, pathToExclude := range a.excludePaths {
 		if strings.HasPrefix(path, pathToExclude) {

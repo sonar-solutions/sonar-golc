@@ -1,7 +1,6 @@
 package analyzer
 
 import (
-	"bufio"
 	"os"
 	"regexp"
 	"strings"
@@ -9,7 +8,7 @@ import (
 
 // rePHPTag matches "<?php", "<?=" and "<?", but not the "<?xml" of an XML declaration. The
 // optional NUL bytes are those of UTF-16 text.
-var rePHPTag = regexp.MustCompile(`(?i)<\x00?\?\x00?([^x\x00]|x([^m]|m([^l]|\z)|\z)|\z)`)
+var rePHPTag = regexp.MustCompile(`(?i)<\x00?\?\x00?([^x\x00]|x\x00?([^m\x00]|m\x00?([^l\x00]|\z)|\z)|\z)`)
 
 // vb6ClassHeader opens every class module saved by Visual Basic 6.
 const vb6ClassHeader = "VERSION 1.0 CLASS"
@@ -37,11 +36,7 @@ func holdsNoCode(path, language string) bool {
 
 // hasPHPTag reports whether a file opens PHP anywhere.
 func hasPHPTag(path string) (bool, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return false, err
-	}
-	defer f.Close()
+	content, err := os.ReadFile(path)
 
-	return rePHPTag.MatchReader(bufio.NewReader(f)), nil
+	return rePHPTag.Match(content), err
 }
