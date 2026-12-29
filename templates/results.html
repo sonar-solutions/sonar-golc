@@ -98,6 +98,13 @@
           </div>
         </div>
 
+        {{with .ScanSummary}}{{if .Unlisted}}
+        <div class="banner" id="incomplete">
+          <span><b>This total is incomplete.</b> GoLC could not list the repositories of {{plural (len .Unlisted) (index .Unlisted 0).Kind}}.</span>
+          <a href="#unlisted">See which</a>
+        </div>
+        {{end}}{{end}}
+
         {{if .SelectionActive}}{{with .LeftOut}}
         <div class="banner" id="leftOut">
           <span>
@@ -158,6 +165,25 @@
             <ul id="repoPagerList"></ul>
           </nav>
         </section>
+
+        {{with .ScanSummary}}{{if .Unlisted}}
+        <section class="card" id="unlisted">
+          <header>
+            <h2>Could not be listed: {{plural (len .Unlisted) (index .Unlisted 0).Kind}}</h2>
+            <span class="muted small">Their repositories are not in the total. Check the name and what the token can read, then scan again.</span>
+          </header>
+          <div class="scroll">
+            <table>
+              <thead><tr><th>Name</th><th>Reason</th></tr></thead>
+              <tbody>
+                {{range .Unlisted}}
+                <tr><td>{{.Name}}</td><td><code>{{.Reason}}</code></td></tr>
+                {{end}}
+              </tbody>
+            </table>
+          </div>
+        </section>
+        {{end}}{{end}}
 
         {{if .SkippedRepos}}
         <section class="card" id="could-not-analyze">

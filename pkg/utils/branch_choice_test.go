@@ -105,7 +105,8 @@ func TestPickedBranchesAreSavedWithTheSummary(t *testing.T) {
 }
 
 func TestNothingToAnalyzeReason(t *testing.T) {
-	failed := []SkippedRepo{{RepoSlug: "locked"}}
+	failed := []SkippedRepo{{ProjectKey: "acme", RepoSlug: "locked", Reason: "HTTP 403"}}
+	groups := []Unlisted{{"group", "a", "HTTP 404"}, {"group", "b", "HTTP 404"}}
 	for name, tc := range map[string]struct {
 		summary *ScanSummary
 		failed  []SkippedRepo
@@ -114,8 +115,9 @@ func TestNothingToAnalyzeReason(t *testing.T) {
 		"no summary":             {nil, nil, ""},
 		"everything archived":    {&ScanSummary{Archived: 3}, nil, ""},
 		"no such branch":         {&ScanSummary{Branch: "dev", NoBranch: 3}, nil, `Branch "dev" was not found in any repository (3 checked)`},
-		"some could not be read": {&ScanSummary{Branch: "dev", NoBranch: 3, Analyzed: 1}, failed, `Branch "dev" was not found in 3 of the repositories`},
-		"none could be read":     {&ScanSummary{Analyzed: 1}, failed, "The branches of the repositories found could not be read (1 failed)"},
+		"some could not be read": {&ScanSummary{Branch: "dev", NoBranch: 3, Analyzed: 1}, failed, `Branch "dev" was not found in any repository (3 checked). Check its name, or choose to count the default branch instead. Repository acme/locked could not be read: HTTP 403`},
+		"none could be read":     {&ScanSummary{Analyzed: 1}, failed, "Repository acme/locked could not be read: HTTP 403"},
+		"groups not listed":      {&ScanSummary{Unlisted: groups}, nil, "The repositories of group a could not be listed: HTTP 404 (and 1 more)"},
 	} {
 		base := t.TempDir()
 		if tc.summary != nil {

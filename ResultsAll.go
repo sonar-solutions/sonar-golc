@@ -565,6 +565,8 @@ type ScanSummaryView struct {
 	NoBranch    int
 	Branch      string
 	OtherBranch []utils.OtherBranchRepo
+	// Unlisted are the projects or groups whose repositories could not be listed.
+	Unlisted []utils.Unlisted
 }
 
 var globalInfo Globalinfo       // Variable pour stocker les infos globales
@@ -1142,6 +1144,7 @@ func buildScanSummaryView(summary *utils.ScanSummary, skippedCount, deselectedCo
 		NoBranch:    summary.NoBranch,
 		Branch:      summary.Branch,
 		OtherBranch: summary.OtherBranch,
+		Unlisted:    summary.Unlisted,
 	}
 }
 

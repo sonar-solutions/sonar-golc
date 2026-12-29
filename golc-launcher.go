@@ -1101,6 +1101,7 @@ type summaryResponse struct {
 	LinesOfCode  string              `json:"linesOfCode"`
 	Repositories int                 `json:"repositories"`
 	Skipped      []utils.SkippedRepo `json:"skipped"`
+	Unlisted     []utils.Unlisted    `json:"unlisted"`
 }
 
 // handleSummary gives the outcome of the last scan, from the files it wrote. A scan that
@@ -1110,11 +1111,16 @@ func handleSummary(w http.ResponseWriter, r *http.Request) {
 	if data, err := os.ReadFile("Results/GlobalReport.json"); err == nil {
 		_ = json.Unmarshal(data, &report)
 	}
+	var unlisted []utils.Unlisted
+	if summary := utils.LoadScanSummary("Results"); summary != nil {
+		unlisted = summary.Unlisted
+	}
 	w.Header().Set(contentTypeHeader, contentTypeJSON)
 	_ = json.NewEncoder(w).Encode(summaryResponse{
 		LinesOfCode:  report.TotalLinesOfCode,
 		Repositories: report.NumberRepos,
 		Skipped:      utils.LoadSkippedRepos("Results"),
+		Unlisted:     unlisted,
 	})
 }
 

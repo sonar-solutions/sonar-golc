@@ -36,7 +36,6 @@ type AnalysisResult struct {
 type ExclusionRepos map[string]bool
 
 const PrefixMsg = "Get Project(s)..."
-const MessageErro1 = "❌ Failed to list projects for group %s: %v"
 const msgGroupToAnalyze = "✅ Group <%s>: %d project(s) to analyze"
 const MessageError2 = "❌ Failed to get project %s: %v"
 const MessageError2b = "❌ Failed to get project %s in any configured group"
@@ -480,7 +479,7 @@ func selectProjects(ctx selectionCtx) []ProjectBranch {
 		projects, err := getAllGroupProjects(ctx.client, org)
 		ctx.spin.Stop()
 		if err != nil {
-			loggers.Errorf(MessageErro1, org, err)
+			utils.RecordUnlisted("group", org, err)
 			continue
 		}
 		valid := filterValidProjects(projects, ctx.exclusions, ctx.emptyRepos, ctx.archivedRepos, ctx.excludedProjects)

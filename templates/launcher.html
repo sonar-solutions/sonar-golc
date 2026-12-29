@@ -273,6 +273,16 @@
           </section>
         </div>
 
+        <section class="card" id="unlisted" hidden>
+          <header><h2 id="unlistedTitle">Could not be listed</h2><span class="muted small">Their repositories are not in the total</span></header>
+          <div class="scroll">
+            <table>
+              <thead><tr><th>Name</th><th>Reason</th></tr></thead>
+              <tbody id="unlistedList"></tbody>
+            </table>
+          </div>
+        </section>
+
         <section class="card" id="skipped" hidden>
           <header><h2 id="skippedTitle">Could not be analyzed</h2><span class="muted small">Not in the total</span></header>
           <div class="scroll">
@@ -687,7 +697,7 @@
         byId('settings').hidden = !isScan;
         byId('logCard').hidden = !isScan;
         byId('debugLog').hidden = name === 'run';
-        byId('skipped').hidden = true;
+        byId('skipped').hidden = byId('unlisted').hidden = true;
         byId('stopScan').hidden = name !== 'run';
         byId('newScan').hidden = name !== 'done' && name !== 'failed';
         if (name !== screen) {
@@ -915,6 +925,7 @@
         if (status.phase === 'complete') showDone(status, summary);
         else showFailed(status);
         showSkipped(summary.skipped || []);
+        showUnlisted(summary.unlisted || []);
       }
 
       function showDone(status, summary) {
@@ -941,6 +952,15 @@
         byId('skippedTitle').textContent = 'Could not be analyzed: ' + repos.length + (repos.length === 1 ? ' repository' : ' repositories');
         byId('skippedList').replaceChildren(...repos.map(repo => el('tr', null,
           el('td', null, repo.RepoSlug), el('td', {className:'muted'}, repo.Branch), el('td', null, el('code', null, repo.Reason)))));
+      }
+
+      // Projects or groups whose repositories are unknown, so the total misses them all.
+      function showUnlisted(sources) {
+        byId('unlisted').hidden = sources.length === 0;
+        if (sources.length === 0) return;
+        byId('unlistedTitle').textContent = 'Could not be listed: ' + sources.length + ' ' + sources[0].Kind + (sources.length === 1 ? '' : 's');
+        byId('unlistedList').replaceChildren(...sources.map(source => el('tr', null,
+          el('td', null, source.Name), el('td', null, el('code', null, source.Reason)))));
       }
 
       // The dashboard runs beside this page, so open it on the host this page came

@@ -75,7 +75,7 @@ type ParamsProjectAzure struct {
 	Spin           *spinner.Spinner
 	Stats          bool
 	Choice         utils.BranchChoice
-	SingleRepos    string
+	Requested      utils.RequestedRepos
 }
 
 // RepositoryMap represents a map of repositories to ignore
@@ -310,7 +310,7 @@ func GetRepoAzureList(platformConfig map[string]interface{}, exclusionFile strin
 	}
 
 	if len(importantBranches) == 1 && platformConfig["Repos"].(string) != "" {
-		// If there is only one important branch and SingleRepos is set, use it directly
+		// If there is only one important branch and it was asked for by name, use it directly
 		largestRepoBranch = importantBranches[0].MainBranch
 		largesRepo = importantBranches[0].RepoSlug
 	} else {
@@ -361,7 +361,7 @@ func getCommonParams(azureConnect AzureConnect, platformConfig map[string]interf
 		Spin:           spin,
 		Stats:          platformConfig["Stats"].(bool),
 		Choice:         utils.BranchChoiceFromConfig(platformConfig),
-		SingleRepos:    platformConfig["Repos"].(string),
+		Requested:      utils.NewRequestedRepos(platformConfig["Repos"].(string)),
 	}
 }
 
@@ -436,12 +436,12 @@ func getRepoAnalyse(ctx context.Context, params ParamsProjectAzure, gitClient gi
 		archivedCount, excludedCount, repos, err := listReposForProject(ctx, params, *project.Name, gitClient)
 
 		if err != nil {
-			if len(params.SingleRepos) == 0 {
-				loggers.Errorf("\r❌ Get Repos for each Project:%v", err)
+			if params.Requested.All() {
+				utils.RecordUnlisted("project", *project.Name, err)
 				spin1.Stop()
 				continue
 			} else {
-				errmessage := fmt.Sprintf(" Get Repo %s for Project %s %v", params.SingleRepos, *project.Name, err)
+				errmessage := fmt.Sprintf(" Get Repo %s for Project %s %v", params.Requested, *project.Name, err)
 				spin1.Stop()
 				return importantBranches, emptyRepos, NBRrepos, totalexclude, cptarchiv, fmt.Errorf("%s", errmessage)
 			}
@@ -486,24 +486,9 @@ func getRepoAnalyse(ctx context.Context, params ParamsProjectAzure, gitClient gi
 
 	}
 
+	params.Requested.RecordMissing()
 	return importantBranches, emptyRepos, NBRrepos, totalexclude, cptarchiv, nil
 
-}
-
-// parseSingleRepos splits the comma-separated "Repos" configuration field into
-// a clean slice of repository names, ignoring blank entries and surrounding
-// whitespace (e.g. "repo1, repo2 ,repo3").
-func parseSingleRepos(singleRepos string) []string {
-	var list []string
-	if singleRepos == "" {
-		return list
-	}
-	for _, r := range strings.Split(singleRepos, ",") {
-		if name := strings.TrimSpace(r); name != "" {
-			list = append(list, name)
-		}
-	}
-	return list
 }
 
 // azureRepoList mirrors the subset of the Azure DevOps "list repositories" REST
@@ -585,27 +570,20 @@ func listReposForProject(ctx context.Context, parms ParamsProjectAzure, projectK
 	// because the pinned SDK does not expose the isDisabled flag.
 	disabledRepos := fetchDisabledRepoIDs(ctx, parms, projectKey)
 
-	// Convert SingleRepos (comma-separated) to a clean slice, ignoring blank
-	// entries and surrounding whitespace (e.g. "repo1, repo2 ,repo3").
-	singleReposList := parseSingleRepos(parms.SingleRepos)
-
 	// Get repositories
 	loggers.Debugf("→ project %s: fetching repos from API", projectKey)
 	repos, err := gitClient.GetRepositories(ctx, git.GetRepositoriesArgs{
 		Project: &projectKey,
 	})
 	if err != nil {
-		err = describeAzureError(err, parms.URL, parms.Username)
-		loggers.Errorf("❌ Error listing repositories for project %s: %v", projectKey, err)
-		return 0, 0, nil, err
+		return 0, 0, nil, describeAzureError(err, parms.URL, parms.Username)
 	}
 	loggers.Debugf("→ project %s: API returned %d repos", projectKey, len(*repos))
 
 	for _, repo := range *repos {
 		repoName := *repo.Name
 
-		// If SingleRepos is specified, skip repositories not in the list
-		if len(parms.SingleRepos) > 0 && !contains(singleReposList, repoName) {
+		if !parms.Requested.Wants(repoName) {
 			loggers.Debugf("→ repo %s/%s: skipped (not in single-repo filter)", projectKey, repoName)
 			continue
 		}
@@ -631,16 +609,6 @@ func listReposForProject(ctx context.Context, parms ParamsProjectAzure, projectK
 	}
 
 	return archivedCount, excludedCount, allRepos, nil
-}
-
-// Helper function to check if a slice contains a string
-func contains(slice []string, item string) bool {
-	for _, s := range slice {
-		if s == item {
-			return true
-		}
-	}
-	return false
 }
 
 // pickBranch chooses the branch to count in a repository.

@@ -362,6 +362,36 @@ func newTestSpinner() *spinner.Spinner {
 	return spinner.New(spinner.CharSets[35], 100*time.Millisecond)
 }
 
+// TestReportsWhatCouldNotBeRead checks that a refused project and a mistyped repository are
+// recorded for the reports.
+func TestReportsWhatCouldNotBeRead(t *testing.T) {
+	utils.PersistScanSummary(t.TempDir(), utils.ScanSummary{}, utils.BranchChoice{}) // forget what earlier tests recorded
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/PROJ/repos/web" {
+			fmt.Fprint(w, `{"slug":"web","name":"web","project":{"key":"PROJ"}}`)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer ts.Close()
+
+	el := &utils.ExclusionList{Projects: map[string]bool{}, Repos: map[string]bool{}}
+	config := map[string]interface{}{"Project": "PROJ", "Repos": "web, typo", "AccessToken": "token"}
+	if _, repos, err := determineProjectsAndRepos(config, el, ts.URL, newTestSpinner()); err != nil || len(repos) != 1 {
+		t.Fatalf("repos = %v, err = %v, want web only", repos, err)
+	}
+	GetReposProject([]Project{{Key: "SECRET"}}, ParamsReposProjectDC{URL: ts.URL + "/", BitbucketURLBase: ts.URL + "/", Spin: newTestSpinner()}, el)
+
+	base := t.TempDir()
+	utils.PersistScanSummary(base, utils.ScanSummary{}, utils.BranchChoice{})
+	if failed := utils.LoadSkippedRepos(base); len(failed) != 1 || failed[0].RepoSlug != "typo" {
+		t.Errorf("failed = %+v, want the mistyped repository", failed)
+	}
+	if got := utils.LoadScanSummary(base).Unlisted; len(got) != 1 || got[0].Kind != "project" || got[0].Name != "SECRET" {
+		t.Errorf("unlisted = %+v, want the refused project", got)
+	}
+}
+
 func TestDetermineProjectsAndRepos_CommaSeparatedDedup(t *testing.T) {
 	// Count how many times each repo slug is fetched so we can assert that a
 	// duplicate name ("repo1,repo1") is only requested once.

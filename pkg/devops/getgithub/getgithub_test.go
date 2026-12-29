@@ -1674,6 +1674,7 @@ func TestFetchSpecificRepositories(t *testing.T) {
 	ctx, client := initializeGithubClient(makeConfig(""))
 
 	t.Run("skips unreachable repos and keeps the rest", func(t *testing.T) {
+		utils.PersistScanSummary(t.TempDir(), utils.ScanSummary{}, utils.BranchChoice{}) // forget what earlier tests recorded
 		repos, err := fetchSpecificRepositories(ctx, client, makeConfig("r1, r2 ,r3"))
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
@@ -1683,6 +1684,11 @@ func TestFetchSpecificRepositories(t *testing.T) {
 		}
 		if repos[0].GetName() != "r1" || repos[1].GetName() != "r3" {
 			t.Errorf("expected [r1 r3], got [%s %s]", repos[0].GetName(), repos[1].GetName())
+		}
+		base := t.TempDir()
+		utils.PersistScanSummary(base, utils.ScanSummary{}, utils.BranchChoice{})
+		if failed := utils.LoadSkippedRepos(base); len(failed) != 1 || failed[0].RepoSlug != "r2" {
+			t.Errorf("failed = %+v, want r2, for the reports", failed)
 		}
 	})
 

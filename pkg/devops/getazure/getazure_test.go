@@ -37,13 +37,18 @@ var branchCases = map[string]struct {
 type fakeGitClient struct {
 	git.Client
 	repos *[]git.GitRepository
+	// refused is the project whose repositories cannot be listed.
+	refused string
 	// branches are the branches of each repository, by ID, one slice per page.
 	branches map[string][][]string
 	// broken are the repositories whose branches cannot be read.
 	broken map[string]error
 }
 
-func (f *fakeGitClient) GetRepositories(_ context.Context, _ git.GetRepositoriesArgs) (*[]git.GitRepository, error) {
+func (f *fakeGitClient) GetRepositories(_ context.Context, a git.GetRepositoriesArgs) (*[]git.GitRepository, error) {
+	if *a.Project == f.refused {
+		return nil, errors.New("access denied")
+	}
 	return f.repos, nil
 }
 
@@ -120,6 +125,45 @@ func TestGetRepoAnalyseBranches(t *testing.T) {
 				t.Errorf("empty=%d found=%d excluded=%d archived=%d, want 1/5/0/0", empty, found, excluded, archived)
 			}
 		})
+	}
+}
+
+// TestReportsWhatCouldNotBeRead checks that a refused project and a mistyped repository are
+// recorded for the reports, and that the rest is still analyzed.
+func TestReportsWhatCouldNotBeRead(t *testing.T) {
+	utils.PersistScanSummary(t.TempDir(), utils.ScanSummary{}, utils.BranchChoice{}) // forget what earlier tests recorded
+	id := uuid.New()
+	size := uint64(512)
+	fc := &fakeGitClient{
+		repos:    &[]git.GitRepository{{Id: &id, Name: strPtr("web"), Size: &size, DefaultBranch: strPtr(REF + "main")}},
+		branches: map[string][][]string{id.String(): {{"main"}}},
+	}
+	scan := func(repos string, projects ...string) *utils.ScanSummary {
+		t.Helper()
+		params := ParamsProjectAzure{
+			Exclusionlist: utils.NewExclusionList(nil, nil), Spin: quietSpinner(), Requested: utils.NewRequestedRepos(repos),
+		}
+		for _, project := range projects {
+			params.Projects = append(params.Projects, core.TeamProjectReference{Name: strPtr(project)})
+		}
+		branches, _, _, _, _, err := getRepoAnalyse(context.Background(), params, fc)
+		if err != nil || len(branches) != 1 {
+			t.Fatalf("branches = %v, err = %v, want web only", branches, err)
+		}
+		base := t.TempDir()
+		utils.PersistScanSummary(base, utils.ScanSummary{}, utils.BranchChoice{})
+		if failed := utils.LoadSkippedRepos(base); (repos == "") != (len(failed) == 0) || repos != "" && failed[0].RepoSlug != "typo" {
+			t.Errorf("Repos=%q: failed = %+v", repos, failed)
+		}
+		return utils.LoadScanSummary(base)
+	}
+	if got := scan("web, typo", "open"); len(got.Unlisted) != 0 {
+		t.Errorf("unlisted = %v, want none", got.Unlisted)
+	}
+	fc.refused = "secret"
+	want := []utils.Unlisted{{Kind: "project", Name: "secret", Reason: "access denied"}}
+	if got := scan("", "open", "secret"); !reflect.DeepEqual(got.Unlisted, want) {
+		t.Errorf("unlisted = %v, want %v", got.Unlisted, want)
 	}
 }
 
@@ -220,36 +264,6 @@ func TestFindLargestRepository_SingleEntry(t *testing.T) {
 	}
 }
 
-func TestContains(t *testing.T) {
-	slice := []string{"alpha", "beta", "gamma"}
-
-	tests := []struct {
-		item string
-		want bool
-	}{
-		{"alpha", true},
-		{"beta", true},
-		{"gamma", true},
-		{"delta", false},
-		{"", false},
-	}
-	for _, tc := range tests {
-		got := contains(slice, tc.item)
-		if got != tc.want {
-			t.Errorf("contains(%q) = %v, want %v", tc.item, got, tc.want)
-		}
-	}
-}
-
-func TestContains_EmptySlice(t *testing.T) {
-	if contains(nil, "anything") {
-		t.Error("expected false for nil slice")
-	}
-	if contains([]string{}, "anything") {
-		t.Error("expected false for empty slice")
-	}
-}
-
 func TestLoadExclusionFileOrCreateNew_Zero(t *testing.T) {
 	el, err := loadExclusionFileOrCreateNew("0")
 	if err != nil {
@@ -264,34 +278,6 @@ func TestLoadExclusionFileOrCreateNew_MissingFile(t *testing.T) {
 	_, err := loadExclusionFileOrCreateNew("/nonexistent/path/excl.txt")
 	if err == nil {
 		t.Error("expected error for missing file")
-	}
-}
-
-func TestParseSingleRepos(t *testing.T) {
-	tests := []struct {
-		name  string
-		input string
-		want  []string
-	}{
-		{"empty", "", nil},
-		{"single", "repo1", []string{"repo1"}},
-		{"multiple", "repo1,repo2,repo3", []string{"repo1", "repo2", "repo3"}},
-		{"whitespace trimmed", "repo1, repo2 ,  repo3", []string{"repo1", "repo2", "repo3"}},
-		{"blanks skipped", "repo1,,repo2,   ,repo3", []string{"repo1", "repo2", "repo3"}},
-		{"only blanks", " , , ", nil},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := parseSingleRepos(tt.input)
-			if len(got) != len(tt.want) {
-				t.Fatalf("parseSingleRepos(%q) = %v, want %v", tt.input, got, tt.want)
-			}
-			for i := range got {
-				if got[i] != tt.want[i] {
-					t.Errorf("parseSingleRepos(%q)[%d] = %q, want %q", tt.input, i, got[i], tt.want[i])
-				}
-			}
-		})
 	}
 }
 

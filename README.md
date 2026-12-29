@@ -280,6 +280,9 @@ GitLab. It is empty on GitHub, which has no such level.
 
 Archived and empty repositories are not counted. **See the N not counted** lists them by name.
 
+If GoLC cannot list a project or group, or cannot read a repository, the scan continues with
+the rest. The dashboard and the PDF then name what is missing from the total, with the reason.
+
 The scan also saves both for the full scan in the `Results/` folder next to the binary, as
 `GlobalReport_full-scan.pdf` and `RepositorySummary_full-scan.csv`. Nothing you leave out on
 the dashboard changes those two. The JSON files beside them are what the dashboard reads:

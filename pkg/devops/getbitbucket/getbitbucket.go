@@ -86,19 +86,7 @@ type ParamsProjectBitbucket struct {
 	Spin             *spinner.Spinner
 	Stats            bool
 	Choice           utils.BranchChoice
-	SingleRepos      string
-}
-
-// matchesSingleRepos reports whether repoSlug is one of the repositories named
-// in the (comma-separated) SingleRepos field. Surrounding whitespace and blank
-// entries are ignored (e.g. "repo1, repo2 ,repo3").
-func matchesSingleRepos(singleRepos, repoSlug string) bool {
-	for _, name := range strings.Split(singleRepos, ",") {
-		if strings.TrimSpace(name) == repoSlug {
-			return true
-		}
-	}
-	return false
+	Requested        utils.RequestedRepos
 }
 
 const PrefixMsg = "Get Projects..."
@@ -252,7 +240,7 @@ func getCommonParams(client *bitbucket.Client, platformConfig map[string]interfa
 		Spin:             spin,
 		Stats:            platformConfig["Stats"].(bool),
 		Choice:           utils.BranchChoiceFromConfig(platformConfig),
-		SingleRepos:      platformConfig["Repos"].(string),
+		Requested:        utils.NewRequestedRepos(platformConfig["Repos"].(string)),
 	}
 }
 
@@ -475,7 +463,7 @@ func getProjectsOfReposWithAuth(workspace, repoSlugs, accessToken, users, bitbuc
 		loggers.Debugf(logRequestFmt, address)
 		resp, err := utils.HTTPClient.Do(req)
 		if err != nil {
-			loggers.Errorf("❌ Error fetching repository <%s>: %v", repoSlug, err)
+			utils.RecordFailedRepo(utils.RepoRef{Name: repoSlug}, "", err)
 			continue
 		}
 		body, err := io.ReadAll(resp.Body)
@@ -489,7 +477,7 @@ func getProjectsOfReposWithAuth(workspace, repoSlugs, accessToken, users, bitbuc
 			return nil, 0, err
 		}
 		if err != nil {
-			loggers.Errorf("❌ Error fetching repository <%s>: %v", repoSlug, err)
+			utils.RecordFailedRepo(utils.RepoRef{Name: repoSlug}, "", err)
 			continue
 		}
 
@@ -497,7 +485,7 @@ func getProjectsOfReposWithAuth(workspace, repoSlugs, accessToken, users, bitbuc
 			Project Projectc `json:"project"`
 		}
 		if err := json.Unmarshal(body, &repo); err != nil || repo.Project.Key == "" {
-			loggers.Errorf("❌ Error reading the project of repository <%s>", repoSlug)
+			utils.RecordFailedRepo(utils.RepoRef{Name: repoSlug}, "", errors.New("no project in the answer from Bitbucket"))
 			continue
 		}
 		found++
@@ -539,6 +527,7 @@ func getSepecificProjectsWithAuth(workspace, projectKeys, accessToken, users, bi
 
 		req, err := http.NewRequest("GET", address, nil)
 		if err != nil {
+			utils.RecordUnlisted("project", projectKey, err)
 			continue
 		}
 		req.Header.Set("Authorization", getAuthHeader(users, accessToken))
@@ -546,6 +535,7 @@ func getSepecificProjectsWithAuth(workspace, projectKeys, accessToken, users, bi
 		loggers.Debugf(logRequestFmt, address)
 		resp, err := utils.HTTPClient.Do(req)
 		if err != nil {
+			utils.RecordUnlisted("project", projectKey, err)
 			continue
 		}
 		loggers.Debugf(logResponseFmt, address, resp.Status)
@@ -559,12 +549,14 @@ func getSepecificProjectsWithAuth(workspace, projectKeys, accessToken, users, bi
 		body, err := io.ReadAll(resp.Body)
 		resp.Body.Close()
 		if err != nil {
+			utils.RecordUnlisted("project", projectKey, err)
 			continue
 		}
 
 		var project Projectc
 		err = json.Unmarshal(body, &project)
 		if err != nil {
+			utils.RecordUnlisted("project", projectKey, err)
 			continue
 		}
 
@@ -648,12 +640,12 @@ func getRepoAnalyse(params ParamsProjectBitbucket) ([]ProjectBranch, int, int, i
 
 		archivedCount, excludedCount, repos, err := listReposForProject(params, project.Key)
 		if err != nil {
-			if len(params.SingleRepos) == 0 {
-				loggers.Errorf("❌ Get Repos for each Project:%v", err)
+			if params.Requested.All() {
+				utils.RecordUnlisted("project", project.Key, err)
 				spin1.Stop()
 				continue
 			} else {
-				errmessage := fmt.Sprintf(" Get Repo %s for Project %s %v", params.SingleRepos, project.Key, err)
+				errmessage := fmt.Sprintf(" Get Repo %s for Project %s %v", params.Requested, project.Key, err)
 				spin1.Stop()
 				return importantBranches, emptyRepos, NBRrepos, totalexclude, cptarchiv, fmt.Errorf("%s", errmessage)
 			}
@@ -693,6 +685,7 @@ func getRepoAnalyse(params ParamsProjectBitbucket) ([]ProjectBranch, int, int, i
 
 	}
 
+	params.Requested.RecordMissing()
 	return importantBranches, emptyRepos, NBRrepos, totalexclude, cptarchiv, nil
 
 }
@@ -768,6 +761,9 @@ func listReposForProject(parms ParamsProjectBitbucket, projectKey string) (int, 
 		var reposResItems []bitbucket.Repository
 		for _, repo := range reposResponse.Values {
 			if repo.IsArchived {
+				if !parms.Requested.Wants(repo.Slug) {
+					continue
+				}
 				loggers.Debugf("→ repo %s/%s: skipped (archived)", projectKey, repo.Slug)
 				archivedCount++
 				utils.RecordNotCounted(utils.NotCountedArchived, projectKey, repo.Slug, repo.UpdatedOn)
@@ -813,7 +809,7 @@ func listRepos(parms ParamsProjectBitbucket, projectKey string, reposRes *bitbuc
 	loggers := utils.SharedLogger()
 
 	for _, repo := range reposRes.Items {
-		if len(parms.SingleRepos) != 0 && !matchesSingleRepos(parms.SingleRepos, repo.Slug) {
+		if !parms.Requested.Wants(repo.Slug) {
 			continue
 		}
 		if isRepoExcluded(parms.Exclusionlist, projectKey, repo.Slug) {

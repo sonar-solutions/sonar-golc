@@ -174,7 +174,7 @@ func GetReposProject(projects []Project, parms ParamsReposProjectDC, exclusionLi
 
 		repos, archivedCount, excludedCount, err := fetchAllRepos(urlrepos, parms.AccessToken, exclusionList)
 		if err != nil {
-			loggers.Errorf("\r❌ Get Repos for each Project:%v", err)
+			utils.RecordUnlisted("project", project.Key, err)
 			continue
 		}
 		archivedRepo += archivedCount
@@ -423,7 +423,7 @@ func determineProjectsAndRepos(platformConfig map[string]interface{}, exclusionL
 				return nil, nil, ferr
 			}
 			if ferr != nil {
-				loggers.Errorf("❌ Error fetching repository <%s/%s>: %v — skipping", project, repoName, ferr)
+				utils.RecordFailedRepo(utils.RepoRef{Org: project, Name: repoName}, "", ferr)
 				continue
 			}
 			repos = append(repos, oneRepo...)

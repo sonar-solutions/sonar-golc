@@ -47,6 +47,7 @@ type discoveryRecords struct {
 	notCounted  []NotCountedRepo
 	otherBranch []OtherBranchRepo
 	failed      []SkippedRepo
+	unlisted    []Unlisted
 }
 
 // RecordNotCounted notes a repository the discovery phase left out. lastPush may be zero.

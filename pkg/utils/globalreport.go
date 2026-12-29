@@ -772,42 +772,85 @@ func renderMissingBranchSection(pdf *gofpdf.Fpdf, tr func(string) string, summar
 		return
 	}
 
-	const colNum = 10.0
-	colCounted := (contentW - colNum) * 0.4
-	colRepo := contentW - colNum - colCounted
+	renderListSection(pdf, tr, listSection{
+		title:   fmt.Sprintf("Repositories Without the Branch %s (%d)", summary.Branch, len(rows)),
+		headers: [2]string{"REPOSITORY", "WHAT WAS COUNTED"},
+		rows:    rows,
+		bar:     [3]int{0, 115, 186},
+		head:    [3]int{220, 230, 242},
+	}, marginL, contentW)
+}
 
-	pdf.Ln(8)
+// renderUnlistedSection names the projects or groups whose repositories could not be listed.
+// It renders nothing when all could.
+func renderUnlistedSection(pdf *gofpdf.Fpdf, tr func(string) string, summary *ScanSummary, marginL, contentW float64) {
+	if summary == nil || len(summary.Unlisted) == 0 {
+		return
+	}
+	var rows [][2]string
+	for _, source := range summary.Unlisted {
+		rows = append(rows, [2]string{source.Name, source.Reason})
+	}
+	kind := summary.Unlisted[0].Kind
+	count := "1 " + kind
+	if len(rows) > 1 {
+		count = fmt.Sprintf("%d %ss", len(rows), kind)
+	}
+	renderListSection(pdf, tr, listSection{
+		title:   "Incomplete Total: " + count + " could not be listed",
+		headers: [2]string{strings.ToUpper(kind), "REASON"},
+		rows:    rows,
+		bar:     [3]int{214, 137, 16},
+		head:    [3]int{245, 226, 196},
+	}, marginL, contentW)
+}
+
+// listSection is a numbered table of two columns.
+type listSection struct {
+	title   string
+	headers [2]string
+	rows    [][2]string
+	// bar and head are the colors of the title bar and of the column headers.
+	bar, head [3]int
+}
+
+// renderListSection draws the section, and repeats its title and headers on every page.
+func renderListSection(pdf *gofpdf.Fpdf, tr func(string) string, section listSection, marginL, contentW float64) {
+	const colNum = 10.0
+	colSecond := (contentW - colNum) * 0.5
+	colFirst := contentW - colNum - colSecond
+
 	drawHeaders := func() {
-		pdf.SetFillColor(0, 115, 186)
+		pdf.SetFillColor(section.bar[0], section.bar[1], section.bar[2])
 		pdf.Rect(marginL, pdf.GetY(), contentW, 8, "F")
 		pdf.SetFont("Helvetica", "B", 10)
 		pdf.SetTextColor(255, 255, 255)
 		pdf.SetX(marginL + 2)
-		title := fmt.Sprintf("Repositories Without the Branch %s (%d)", summary.Branch, len(rows))
-		pdf.CellFormat(contentW-2, 8, fitToWidth(pdf, tr(title), contentW-2), "", 1, "L", false, 0, "")
+		pdf.CellFormat(contentW-2, 8, fitToWidth(pdf, tr(section.title), contentW-2), "", 1, "L", false, 0, "")
 		pdf.Ln(2)
-		pdf.SetFillColor(220, 230, 242)
+		pdf.SetFillColor(section.head[0], section.head[1], section.head[2])
 		pdf.SetFont("Helvetica", "B", 8)
 		pdf.SetTextColor(40, 40, 50)
 		pdf.SetX(marginL)
 		pdf.CellFormat(colNum, 6, "#", "0", 0, "C", true, 0, "")
-		pdf.CellFormat(colRepo, 6, "REPOSITORY", "0", 0, "L", true, 0, "")
-		pdf.CellFormat(colCounted, 6, "WHAT WAS COUNTED", "0", 1, "L", true, 0, "")
+		pdf.CellFormat(colFirst, 6, section.headers[0], "0", 0, "L", true, 0, "")
+		pdf.CellFormat(colSecond, 6, section.headers[1], "0", 1, "L", true, 0, "")
 		pdf.SetFont("Helvetica", "", 8)
 	}
+	pdf.Ln(8)
 	if pdf.GetY() > 250 {
 		pdf.AddPage()
 	}
 	drawHeaders()
-	for i, row := range rows {
+	for i, row := range section.rows {
 		if pdf.GetY() > 270 {
 			pdf.AddPage()
 			drawHeaders()
 		}
 		pdf.SetX(marginL)
 		pdf.CellFormat(colNum, 6, fmt.Sprintf("%d", i+1), "0", 0, "C", false, 0, "")
-		pdf.CellFormat(colRepo, 6, fitToWidth(pdf, tr(row[0]), colRepo), "0", 0, "L", false, 0, "")
-		pdf.CellFormat(colCounted, 6, fitToWidth(pdf, tr(row[1]), colCounted), "0", 1, "L", false, 0, "")
+		pdf.CellFormat(colFirst, 6, fitToWidth(pdf, tr(row[0]), colFirst), "0", 0, "L", false, 0, "")
+		pdf.CellFormat(colSecond, 6, fitToWidth(pdf, tr(row[1]), colSecond), "0", 1, "L", false, 0, "")
 	}
 	pdf.SetTextColor(0, 0, 0)
 }
@@ -1354,6 +1397,9 @@ func renderGlobalPDF(w io.Writer, content globalPDFContent) error {
 
 	// ── Scan summary section ─────────────────────────────────────────
 	renderScanSummarySection(pdf, summary, len(skippedRepos), len(deselected), marginL, contentW)
+
+	// ── Projects or groups that could not be listed ──────────────────
+	renderUnlistedSection(pdf, tr, summary, marginL, contentW)
 
 	// ── Repositories without the branch the user named ───────────────
 	renderMissingBranchSection(pdf, tr, summary, content.NotCounted, marginL, contentW)

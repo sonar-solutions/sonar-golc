@@ -168,15 +168,7 @@ func defaultBranchOf(source BranchSource) (string, error) {
 // reports list it with the reason. It returns the error to pass on.
 func RecordUnreadable(repo RepoRef, branch string, cause error) error {
 	err := fmt.Errorf("cannot read its branches: %w", cause)
-	SharedLogger().Errorf("❌ Skipping repo %s: %v", repo, err)
-	discovery.Lock()
-	defer discovery.Unlock()
-	discovery.failed = append(discovery.failed, SkippedRepo{
-		ProjectKey: repo.Org,
-		RepoSlug:   repo.Name,
-		Branch:     branch,
-		Reason:     strings.Join(strings.Fields(err.Error()), " "),
-	})
+	RecordFailedRepo(repo, branch, err)
 	return err
 }
 

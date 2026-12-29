@@ -780,7 +780,6 @@ func parseRepoList(repos string) []string {
 // fetched (e.g. typo, missing access) are logged and skipped so that one bad
 // name does not abort the whole analysis.
 func fetchSpecificRepositories(ctx context.Context, client *github.Client, platformConfig map[string]interface{}) ([]*github.Repository, error) {
-	loggers := utils.SharedLogger()
 	organization := platformConfig["Organization"].(string)
 	names := parseRepoList(platformConfig["Repos"].(string))
 
@@ -793,7 +792,7 @@ func fetchSpecificRepositories(ctx context.Context, client *github.Client, platf
 			if ssoErr, ok := asSSOAuthorizationError(err, organization); ok {
 				return nil, ssoErr
 			}
-			loggers.Errorf("❌ Error fetching repository <%s>: %v\n", name, err)
+			utils.RecordFailedRepo(utils.RepoRef{Org: organization, Name: name}, "", err)
 			continue
 		}
 		repositories = append(repositories, repos)

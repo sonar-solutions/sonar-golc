@@ -663,7 +663,7 @@ func TestSelectProjectsBranches(t *testing.T) {
 		got := map[string]string{}
 		for _, branch := range selectProjects(selectionCtx{
 			client: newGitLabClientForServer(t, ts.URL), project: project, choice: choice,
-			exclusions: ExclusionRepos{}, orgs: []string{"grp"},
+			exclusions: ExclusionRepos{}, orgs: []string{"mistyped", "grp"},
 			spin:       spinner.New(spinner.CharSets[1], 10*time.Millisecond),
 			emptyRepos: &empty, archivedRepos: &archived, excludedProjects: &excluded,
 		}) {
@@ -673,8 +673,14 @@ func TestSelectProjectsBranches(t *testing.T) {
 	}
 	for name, tc := range branchCases {
 		t.Run(name, func(t *testing.T) {
+			utils.PersistScanSummary(t.TempDir(), utils.ScanSummary{}, utils.BranchChoice{}) // forget what earlier tests recorded
 			if got, empty := run("", tc.choice); !reflect.DeepEqual(got, tc.want) || empty != 1 {
 				t.Errorf("selectProjects() = %v and %d empty, want %v and 1", got, empty, tc.want)
+			}
+			base := t.TempDir()
+			utils.PersistScanSummary(base, utils.ScanSummary{}, tc.choice)
+			if got := utils.LoadScanSummary(base).Unlisted; len(got) != 1 || got[0].Kind != "group" || got[0].Name != "mistyped" {
+				t.Errorf("unlisted = %+v, want the mistyped group", got)
 			}
 		})
 	}

@@ -36,6 +36,9 @@ type ScanSummary struct {
 	// OtherBranch lists the repositories counted on their default branch because they do
 	// not have Branch.
 	OtherBranch []OtherBranchRepo `json:"OtherBranch,omitempty"`
+	// Unlisted names the projects or groups whose repositories are missing from every other
+	// figure, because they could not be listed.
+	Unlisted []Unlisted `json:"Unlisted,omitempty"`
 }
 
 // NewScanSummary builds a ScanSummary from a platform's per-run counts. It exists
@@ -90,6 +93,7 @@ func PersistScanSummary(baseResultsDir string, summary ScanSummary, choice Branc
 			summary.NoBranch++
 		}
 	}
+	summary.Unlisted = records.unlisted
 	summary.OtherBranch = records.otherBranch
 	sort.SliceStable(summary.OtherBranch, func(i, j int) bool {
 		return strings.ToLower(summary.OtherBranch[i].Repository) < strings.ToLower(summary.OtherBranch[j].Repository)
@@ -113,18 +117,27 @@ func NothingToAnalyzeReason(baseResultsDir string) string {
 	if summary == nil {
 		return ""
 	}
-	failed := len(LoadSkippedRepos(baseResultsDir))
-	switch {
-	case summary.NoBranch > 0 && failed > 0:
-		return fmt.Sprintf("Branch %q was not found in %d of the repositories, and the branches of the other %d could not be read", summary.Branch, summary.NoBranch, failed)
-	case summary.NoBranch > 0:
-		// "Checked", because a project whose repositories could not be listed is only in the log.
-		return fmt.Sprintf("Branch %q was not found in any repository (%d checked). Check its name, or choose to count the default branch instead", summary.Branch, summary.NoBranch)
-	case failed > 0:
-		return fmt.Sprintf("The branches of the repositories found could not be read (%d failed). Check that the token can read their code", failed)
-	default:
+	var reasons []string
+	if len(summary.Unlisted) > 0 {
+		first := summary.Unlisted[0]
+		reasons = append(reasons, fmt.Sprintf("The repositories of %s %s could not be listed: %s%s", first.Kind, first.Name, first.Reason, andMore(len(summary.Unlisted))))
+	}
+	if summary.NoBranch > 0 {
+		reasons = append(reasons, fmt.Sprintf("Branch %q was not found in any repository (%d checked). Check its name, or choose to count the default branch instead", summary.Branch, summary.NoBranch))
+	}
+	if failed := LoadSkippedRepos(baseResultsDir); len(failed) > 0 {
+		first := RepoRef{Org: failed[0].ProjectKey, Name: failed[0].RepoSlug}
+		reasons = append(reasons, fmt.Sprintf("Repository %s could not be read: %s%s", first, failed[0].Reason, andMore(len(failed))))
+	}
+	return strings.Join(reasons, ". ")
+}
+
+// andMore completes a message that only gives the first of several.
+func andMore(total int) string {
+	if total < 2 {
 		return ""
 	}
+	return fmt.Sprintf(" (and %d more)", total-1)
 }
 
 // LoadScanSummary reads the scan summary for a base Results directory. A missing
