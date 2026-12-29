@@ -103,17 +103,6 @@ type CommitInfo struct {
 	URL string `json:"url"`
 }
 
-type Lastanalyse struct {
-	LastRepos  string
-	LastBranch string
-}
-
-type RepoBranch struct {
-	ID       int64            `json:"id"`
-	Name     string           `json:"name"`
-	Branches []*github.Branch `json:"branches"`
-}
-
 type LanguageInfo1 struct {
 	Language  string
 	CodeLines int
@@ -122,7 +111,6 @@ type LanguageInfo1 struct {
 const PrefixMsg = "Get Repo(s)..."
 const MessageApiRate = "❗️ Rate limit exceeded. Waiting for rate limit reset..."
 const ApiHeader1 = "application/vnd.github.v3+json"
-const ErrorMesssage1 = "❌ Error saving repositories in file Results/config/analysis_repos_github.json: %v\n"
 
 // maxSecondaryRateLimitRetries bounds how many times a single call is retried
 // after a GitHub secondary ("abuse") rate-limit error, so a persistently failing
@@ -249,93 +237,6 @@ func SaveResult(result AnalysisResult) error {
 	}
 
 	fmt.Println("✅ Result saved successfully!")
-	return nil
-}
-
-func SaveBranch(branch RepoBranch) error {
-	// Open or create the file
-	file, err := os.Create("Results/config/analysis_branch_github.json")
-	if err != nil {
-		fmt.Println("❌ Error creating Analysis Branch file:", err)
-		return err
-	}
-	defer file.Close()
-
-	// Create a JSON encoder
-	encoder := json.NewEncoder(file)
-
-	// Encode the Branch and write it to the file
-	if err := encoder.Encode(branch); err != nil {
-		fmt.Println("❌ Error encoding JSON file <Results/config/analysis_branch_github.json> :", err)
-		return err
-	}
-
-	//	fmt.Println("✅ Branch saved successfully!")
-	return nil
-}
-
-func SaveCommit(repos []*github.RepositoryCommit) error {
-	// Open or create the file
-	file, err := os.Create("Results/config/analysis_commit_github.json")
-	if err != nil {
-		fmt.Println("❌ Error creating Analysis Repos file:", err)
-		return err
-	}
-	defer file.Close()
-
-	// Create a JSON encoder
-	encoder := json.NewEncoder(file)
-
-	// Encode the Branch and write it to the file
-	if err := encoder.Encode(repos); err != nil {
-		fmt.Println("❌ Error encoding JSON file <Results/config/analysis_commit_github.json> :", err)
-		return err
-	}
-
-	//fmt.Println("✅ Commits saved successfully!")
-	return nil
-}
-func SaveRepos(repos []*github.Repository) error {
-	// Open or create the file
-	file, err := os.Create("Results/config/analysis_repos_github.json")
-	if err != nil {
-		fmt.Println("❌ Error creating Analysis Repos file:", err)
-		return err
-	}
-	defer file.Close()
-
-	// Create a JSON encoder
-	encoder := json.NewEncoder(file)
-
-	// Encode the Branch and write it to the file
-	if err := encoder.Encode(repos); err != nil {
-		fmt.Println("❌ Error encoding JSON file <Results/config/analysis_repos_github.json> :", err)
-		return err
-	}
-
-	fmt.Println("✅ \r Repos saved successfully!")
-	return nil
-}
-
-func SaveLast(last Lastanalyse) error {
-	// Open or create the file
-	file, err := os.Create("Results/config/analysis_last_github.json")
-	if err != nil {
-		fmt.Println("❌ Error creating Analysis Last file:", err)
-		return err
-	}
-	defer file.Close()
-
-	// Create a JSON encoder
-	encoder := json.NewEncoder(file)
-
-	// Encode the Branch and write it to the file
-	if err := encoder.Encode(last); err != nil {
-		fmt.Println("❌ Error encoding JSON file <Results/config/analysis_last_github.json> :", err)
-		return err
-	}
-
-	fmt.Println("✅ Last saved successfully!")
 	return nil
 }
 
@@ -735,10 +636,6 @@ func GetRepoGithubList(platformConfig map[string]interface{}, exclusionfile stri
 	params := getCommonParams(platformConfig, repositories, exclusionList, spin)
 	sortRepositoriesByUpdatedAt(repositories)
 
-	if err := SaveRepos(repositories); err != nil {
-		loggers.Errorf(ErrorMesssage1, err)
-	}
-
 	importantBranches, emptyRepo, nbRepos, TotalBranches, totalExclude, totalArchiv = GetReposGithub(params, ctx, client)
 
 	largestRepoBranch, largesRepo = findLargestRepository(importantBranches, &totalSize)
@@ -1051,12 +948,7 @@ func FastAnalys(platformConfig map[string]interface{}, exlusionfile string) erro
 
 		sortRepositoriesByUpdatedAt(repositories)
 
-		// Save List of Repos
-		err := SaveRepos(repositories)
-		if err != nil {
-			loggers.Errorf(ErrorMesssage1, err)
-		}
-
+		var err error
 		nbRepos, emptyRepo, totalExclude, totalArchiv, err = GetGithubLanguages(parms, ctx, client, int(platformConfig["Factor"].(float64)))
 		if err != nil {
 			return err

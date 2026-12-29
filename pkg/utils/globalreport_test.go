@@ -31,22 +31,18 @@ func TestRenderGlobalPDF_NoMojibakeStatCard(t *testing.T) {
 		NumberRepos:            2,
 	}
 	langs := []LanguageData{{Language: "Golang", CodeLines: 29, Percentage: 100, CodeLinesF: "29"}}
-	if err := renderGlobalPDF(globalPDFContent{
+	var pdf bytes.Buffer
+	if err := renderGlobalPDF(&pdf, globalPDFContent{
 		Languages:   langs,
 		Info:        ginfo,
 		RawTotalLOC: ginfo.TotalLinesOfCode,
 		RepoTotals:  []RepoTotal{{Repo: "café-service", Branch: "main", CodeLines: 18, TopLanguages: []LanguageShare{{Language: "Golang", CodeLinesF: "18"}}}},
-		OutputPath:  "Results/GlobalReport.pdf",
 	}); err != nil {
 		t.Fatalf("renderGlobalPDF: %v", err)
 	}
 
-	raw, err := os.ReadFile("Results/GlobalReport.pdf")
-	if err != nil {
-		t.Fatalf("read pdf: %v", err)
-	}
 	var text bytes.Buffer
-	for _, m := range regexp.MustCompile(`(?s)stream\r?\n(.*?)\r?\nendstream`).FindAllSubmatch(raw, -1) {
+	for _, m := range regexp.MustCompile(`(?s)stream\r?\n(.*?)\r?\nendstream`).FindAllSubmatch(pdf.Bytes(), -1) {
 		if zr, err := zlib.NewReader(bytes.NewReader(m[1])); err == nil {
 			_, _ = io.Copy(&text, zr)
 			_ = zr.Close()
@@ -170,58 +166,8 @@ func TestCollectLanguageTotalsSkipsByfile(t *testing.T) {
 	}
 }
 
-func TestWriteLanguageTotalsJSONAndReadGlobalInfoAndRenderPDF(t *testing.T) {
-	_, cleanup := setupGlobalReportEnv(t)
-	defer cleanup()
-	// prepare required directories/files
-	_ = os.MkdirAll("Logs", 0755)
-	_ = os.MkdirAll("Results", 0755)
-	// write GlobalReport.json that renderGlobalPDF will read
-	gr := Globalinfo{
-		Organization:           "org",
-		TotalLinesOfCode:       "100",
-		LargestRepository:      "repo",
-		LinesOfCodeLargestRepo: "60",
-		DevOpsPlatform:         "gitlab",
-		NumberRepos:            1,
-	}
-	bgr, _ := json.Marshal(gr)
-	if err := os.WriteFile("Results/GlobalReport.json", bgr, 0644); err != nil {
-		t.Fatalf("failed writing GlobalReport.json: %v", err)
-	}
-
-	// write language totals
-	data, err := writeLanguageTotalsJSON(map[string]int{"Go": 100}, "Results/code_lines_by_language.json")
-	if err != nil {
-		t.Fatalf("writeLanguageTotalsJSON error: %v", err)
-	}
-	// ensure file exists
-	if _, err := os.Stat("Results/code_lines_by_language.json"); err != nil {
-		t.Fatalf("expected code_lines_by_language.json: %v", err)
-	}
-
-	// validate render pipeline by calling CreateGlobalReport which uses our helpers
-	if err := CreateGlobalReport("Results"); err != nil {
-		t.Fatalf("CreateGlobalReport error: %v", err)
-	}
-	// ensure PDF file exists and is non-empty
-	info, err := os.Stat("Results/GlobalReport.pdf")
-	if err != nil {
-		t.Fatalf("expected GlobalReport.pdf: %v", err)
-	}
-	if info.Size() == 0 {
-		t.Fatalf("GlobalReport.pdf is empty")
-	}
-
-	// also check we can unmarshal the bytes returned earlier (data)
-	var langs []LanguageData1
-	if err := json.Unmarshal(data, &langs); err != nil {
-		t.Fatalf("unexpected language json: %v", err)
-	}
-}
-
 // TestParseResultFileName exercises the canonical Result_<Org>__<Repo>__<Branch>
-// parser shared by pkg/reporter/pdf and the LargestRepository selection loop in
+// parser shared by the reports and the LargestRepository selection loop in
 // golc.go. The non-empty `wantRepo` cases would all regress to blank under the
 // pre-double-underscore single-_ split.
 func TestParseResultFileName(t *testing.T) {
@@ -237,8 +183,7 @@ func TestParseResultFileName(t *testing.T) {
 		{"underscore in org", "Result_my_group__repo__main.json", "my_group", "repo", "main", true},
 		{"underscore in repo", "Result_org__my_app__main.json", "org", "my_app", "main", true},
 		{"underscore in branch", "Result_org__repo__feat_xyz.json", "org", "repo", "feat_xyz", true},
-		{"byfile pdf", "Result_org__repo__main_byfile.pdf", "org", "repo", "main", true},
-		{"plain pdf", "Result_org__repo__main.pdf", "org", "repo", "main", true},
+		{"byfile", "Result_org__repo__main_byfile.json", "org", "repo", "main", true},
 		{"literal __ in branch survives", "Result_org__repo__feat__xyz.json", "org", "repo", "feat__xyz", true},
 		{"missing branch", "Result_org__repo.json", "", "", "", false},
 		{"missing prefix", "other_org__repo__main.json", "", "", "", false},
@@ -259,5 +204,37 @@ func TestParseResultFileName(t *testing.T) {
 					org, repo, branch, tt.wantOrg, tt.wantRepo, tt.wantBranch)
 			}
 		})
+	}
+}
+
+func TestWriteGlobalReport(t *testing.T) {
+	base := t.TempDir()
+	branch := ProjectBranch{Org: "acme", RepoSlug: "svc", MainBranch: testBranchMain}
+	writeRepoFixtures(t, base, "github", []ProjectBranch{branch}, 100)
+
+	var pdf bytes.Buffer
+	if err := WriteGlobalReport(&pdf, base, ReportSelection{}); err == nil {
+		t.Error("a report without GlobalReport.json should be an error")
+	}
+
+	info, _ := json.Marshal(Globalinfo{Organization: "acme", TotalLinesOfCode: "100", NumberRepos: 1})
+	if err := os.WriteFile(filepath.Join(base, "GlobalReport.json"), info, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteGlobalReport(&pdf, base, ReportSelection{}); err != nil {
+		t.Fatalf("WriteGlobalReport: %v", err)
+	}
+	if !bytes.HasPrefix(pdf.Bytes(), []byte("%PDF-")) {
+		t.Error("the report is not a PDF")
+	}
+	// Reports are sent, not stored: the results folder holds what the scan wrote.
+	entries, err := os.ReadDir(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if name := entry.Name(); !entry.IsDir() && name != "GlobalReport.json" {
+			t.Errorf("the report left %s behind", name)
+		}
 	}
 }

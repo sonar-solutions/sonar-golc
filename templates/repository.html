@@ -75,7 +75,7 @@
       </aside>
 
       <main>
-        <h1>{{.Repository}} <small>{{with .Organization}}{{.}} / {{end}}{{.MainBranch}}</small></h1>
+        <h1>{{.Repository}} <small>{{with .Organization}}{{.}} / {{end}}{{with .Project}}{{.}} / {{end}}{{.MainBranch}}</small></h1>
         <div class="figures">
           <div class="hero">
             <div class="muted small">Code lines</div>

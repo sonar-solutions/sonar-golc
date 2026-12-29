@@ -13,9 +13,7 @@ import (
 	"github.com/SonarSource-Demos/sonar-golc/pkg/gogit"
 	"github.com/SonarSource-Demos/sonar-golc/pkg/goloc/language"
 	"github.com/SonarSource-Demos/sonar-golc/pkg/reporter"
-	"github.com/SonarSource-Demos/sonar-golc/pkg/reporter/csv"
 	"github.com/SonarSource-Demos/sonar-golc/pkg/reporter/json"
-	"github.com/SonarSource-Demos/sonar-golc/pkg/reporter/pdf"
 	"github.com/SonarSource-Demos/sonar-golc/pkg/reporter/prompt"
 	"github.com/SonarSource-Demos/sonar-golc/pkg/scanner"
 	"github.com/SonarSource-Demos/sonar-golc/pkg/sorter"
@@ -352,46 +350,21 @@ func getSorter(byFile bool, order string) sorter.Sorter {
 
 func getReporters(reportFormats []string, outputName, outputPath string, byfile bool) []reporter.Reporter {
 	var reporters []reporter.Reporter
-	indicemode := "_byfile"
 
 	for _, format := range reportFormats {
 		switch format {
 		case "prompt":
 			reporters = append(reporters, prompt.PromptReporter{})
 		case "json":
-			//loggers := utils.SharedLogger()
-
 			if byfile {
-
-				typereportPath := "/byfile-report"
 				reporters = append(reporters, json.JsonReporter{
-					OutputName: outputName + indicemode,
-					OutputPath: outputPath + typereportPath,
+					OutputName: outputName + "_byfile",
+					OutputPath: outputPath + "/byfile-report",
 				})
-
-				reporters = append(reporters, csv.CsvReporter{
-					OutputName: outputName + indicemode,
-					OutputPath: outputPath + typereportPath + "/csv-report",
-				})
-				reporters = append(reporters, pdf.PdfReporter{
-					OutputName: outputName + indicemode,
-					OutputPath: outputPath + typereportPath + "/pdf-report",
-				})
-
-				/*reporterG := pdf.PdfReporter{
-					OutputName: "Results-Report" + indicemode + ".pdf",
-					OutputPath: outputPath + typereportPath,
-				}
-
-				if err := reporterG.GenerateGlobalReportByFile(); err != nil {
-					loggers.Fatalf("❌ goloc : Global Report PDF generation failed: %v\n", err)
-				}*/
 			} else {
-
-				typereportPath := "/bylanguage-report"
 				reporters = append(reporters, json.JsonReporter{
 					OutputName: outputName,
-					OutputPath: outputPath + typereportPath,
+					OutputPath: outputPath + "/bylanguage-report",
 				})
 			}
 

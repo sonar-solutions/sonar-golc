@@ -4,11 +4,9 @@
 package main
 
 import (
-	"archive/zip"
 	"bufio"
-	"crypto/sha256"
+	"bytes"
 	"embed"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,7 +22,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 
 	"github.com/SonarSource-Demos/sonar-golc/assets"
 	"github.com/SonarSource-Demos/sonar-golc/pkg/utils"
@@ -48,6 +45,7 @@ var pageTemplates = template.Must(template.New("pages").Funcs(template.FuncMap{
 	"plural":        plural,
 	"topChips":      topChips,
 	"moreLanguages": moreLanguages,
+	"repositoryURL": repositoryPageURL,
 }).ParseFS(templatesFS, "templates/*.html"))
 
 // withThousands writes a number with its thousands separated: 152,123.
@@ -97,36 +95,13 @@ const (
 	msgInvalidRequestBody = "invalid request body"
 	msgMethodNotAllowed   = "method not allowed"
 	applicationJSONType   = "application/json"
-	applicationZipType    = "application/zip"
 )
 
 // Path constants for report directories
 const (
-	resultsBaseDir        = "Results"
-	byFileReportDir       = "Results/byfile-report"
-	byLanguageReportDir   = "Results/bylanguage-report"
-	configResultsDir      = "Results/config"
-	globalReportFile      = "Results/GlobalReport.json"
-	codeLinesLanguageFile = "Results/code_lines_by_language.json"
+	resultsBaseDir   = "Results"
+	globalReportFile = "Results/GlobalReport.json"
 )
-
-// sanitizePathComponent sanitizes a path component to prevent path traversal attacks.
-//
-// Delegates to the shared implementation: the deselection key is built from the same
-// normalization, and a second copy of these rules here is exactly how the page and the
-// generated reports came to key the same repository differently.
-func sanitizePathComponent(component string) string {
-	return utils.SanitizeResultComponent(component)
-}
-
-// buildSecurePath safely constructs a file path with validation
-func buildSecurePath(basePath string, components ...string) string {
-	sanitizedComponents := make([]string, len(components))
-	for i, component := range components {
-		sanitizedComponents[i] = sanitizePathComponent(component)
-	}
-	return filepath.Join(basePath, filepath.Join(sanitizedComponents...))
-}
 
 type Globalinfo struct {
 	Organization           string `json:"Organization"`
@@ -216,6 +191,7 @@ type RepositoryDetailData struct {
 	Repository       string                   `json:"Repository"`
 	MainBranch       string                   `json:"MainBranch"`
 	Organization     string                   `json:"Organization"`
+	Project          string                   `json:"Project,omitempty"` // project or subgroup, where the platform has them
 	TotalFiles       int                      `json:"TotalFiles"`
 	TotalLines       int                      `json:"TotalLines"`
 	TotalBlankLines  int                      `json:"TotalBlankLines"`
@@ -339,6 +315,21 @@ func (p PageData) PlatformLabel() string {
 	default:
 		return ""
 	}
+}
+
+// NamesOwner reports whether the table says which project, group or organization each
+// repository is in: always on GitLab, and elsewhere once there is more than one, since two
+// of them can each hold a repository of the same name.
+func (p PageData) NamesOwner() bool {
+	if p.Platform == "gitlab" {
+		return true
+	}
+	for _, row := range p.TableRows {
+		if row.Org != p.TableRows[0].Org {
+			return true
+		}
+	}
+	return false
 }
 
 // Changed reports whether the user changed anything about a repository.
@@ -505,7 +496,7 @@ func buildLeftOutView(rows []RepositoryData, languages []LanguageData, excluded 
 		view.changedKeys[row.Key] = true
 	}
 	if len(changed) == 1 {
-		view.ReviewURL = repositoryPageURL(changed[0].Repository, changed[0].Branch)
+		view.ReviewURL = repositoryPageURL(changed[0].Key)
 	}
 	difference := fullScan - counted
 	if difference < 0 {
@@ -555,8 +546,10 @@ func moreLanguages(row RepositoryData) int {
 	return languages - len(topChips(row))
 }
 
-func repositoryPageURL(repository, branch string) string {
-	return (&url.URL{Path: "/repository/" + repository + "/" + branch}).String()
+// repositoryPageURL is the address of a repository's page. It carries the key rather than
+// the name, which two projects can share.
+func repositoryPageURL(key string) string {
+	return "/repository/" + url.PathEscape(key)
 }
 
 // ScanSummaryView is the template-facing view of utils.ScanSummary. Analyzed is
@@ -643,97 +636,25 @@ func detectPlatformAndReadAnalysis() (string, []byte, error) {
 	return spec.Name, data, err
 }
 
-// getFirstPartForPlatform returns the leading component of a result file name — the
-// organization for GitHub and GitLab, the project key for Azure and Bitbucket.
-func getFirstPartForPlatform(platform string, branch AnalysisResult_ProjectBranch, repoName string) string {
-	spec, ok := utils.PlatformSpecFor(platform)
-	if !ok {
-		return branch.Org
-	}
-	return spec.FirstPart(branch)
-}
-
-// Helper function for cases where we only have orgName and repoName
-func getFirstPartForFilename(platform, orgName, repoName string) string {
-	switch platform {
-	case "azure":
-		// Azure uses ProjectKey (equals repoName) for filenames
-		return repoName
-	case "bitbucket", "bitbucket_dc":
-		// Bitbucket uses ProjectKey for filenames - need to look it up from analysis results
-		_, analysisFile, err := detectPlatformAndReadAnalysis()
-		if err == nil {
-			var analysisResult AnalysisResult
-			err = json.Unmarshal(analysisFile, &analysisResult)
-			if err == nil {
-				// Find the repository and get its ProjectKey
-				for _, branch := range analysisResult.ProjectBranches {
-					if branch.RepoSlug == repoName {
-						if branch.ProjectKey != "" {
-							return branch.ProjectKey
-						}
-						break
-					}
-				}
-			}
-		}
-		// Fallback to orgName if ProjectKey lookup fails
-		return orgName
-	case "github", "gitlab", "file":
-		// GitHub, GitLab, and file use Org
-		return orgName
-	default:
-		// Default fallback to Org
-		return orgName
-	}
-}
-
-func getOtherBranchesData(orgName, repoName, currentBranch string) []BranchData {
+// getOtherBranchesData returns the figures of a repository's other branches, from the
+// by-file results that differ from the given one in the branch alone.
+func getOtherBranchesData(spec utils.PlatformSpec, current ProjectBranch) []BranchData {
 	var branches []BranchData
 
-	// Detect platform to know which naming pattern to use
-	platform, _, err := detectPlatformAndReadAnalysis()
-	if err != nil {
-		fmt.Printf("Warning: Could not detect platform: %v\n", err)
-		return branches
-	}
-
-	// Get the correct first part for filename based on platform
-	firstPart := getFirstPartForFilename(platform, orgName, repoName)
-
-	// Look for all byfile reports for this repository (different branches).
-	// Producer writes Result_<Org>__<Repo>__<Branch>_byfile.json (see golc.go and
-	// the byfile path constructed above) — `__` between fields, `_byfile` tail.
-	pattern := buildSecurePath(byFileReportDir,
-		fmt.Sprintf("Result_%s__%s__*_byfile.json",
-			sanitizePathComponent(firstPart),
-			sanitizePathComponent(repoName)))
-	matches, err := filepath.Glob(pattern)
+	anyBranch := current
+	anyBranch.MainBranch = "*"
+	matches, err := filepath.Glob(spec.ByFilePath(resultsBaseDir, anyBranch))
 	if err != nil {
 		fmt.Printf("Warning: Could not search for branch files: %v\n", err)
 		return branches
 	}
 
 	for _, filePath := range matches {
-		// Extract branch name from filename
-		filename := filepath.Base(filePath)
-		// Format: Result_<Org>__<Repo>__<Branch>_byfile.json
-		// Extract the branch by trimming the known prefix and suffix; with the
-		// `__` field separator the result is unambiguous regardless of any `_`
-		// inside Org / Repo / Branch.
-		prefix := fmt.Sprintf("Result_%s__%s__", sanitizePathComponent(firstPart), sanitizePathComponent(repoName))
-		suffix := "_byfile.json"
-		if !strings.HasPrefix(filename, prefix) || !strings.HasSuffix(filename, suffix) {
-			continue
-		}
-		branchName := strings.TrimSuffix(strings.TrimPrefix(filename, prefix), suffix)
-
-		// Skip the current branch (it's already shown in the main stats)
-		if branchName == currentBranch {
+		_, _, branchName, ok := utils.ParseResultFileName(filepath.Base(filePath))
+		if !ok || filePath == spec.ByFilePath(resultsBaseDir, current) {
 			continue
 		}
 
-		// Read the byfile report for this branch
 		data, err := os.ReadFile(filePath)
 		if err != nil {
 			fmt.Printf("Warning: Could not read branch file %s: %v\n", filePath, err)
@@ -753,8 +674,7 @@ func getOtherBranchesData(orgName, repoName, currentBranch string) []BranchData 
 			continue
 		}
 
-		// Create formatted branch data
-		branchData := BranchData{
+		branches = append(branches, BranchData{
 			Branch:      branchName,
 			Lines:       branchReport.TotalLines,
 			BlankLines:  branchReport.TotalBlankLines,
@@ -764,62 +684,21 @@ func getOtherBranchesData(orgName, repoName, currentBranch string) []BranchData 
 			BlankLinesF: utils.FormatCodeLines(float64(branchReport.TotalBlankLines)),
 			CommentsF:   utils.FormatCodeLines(float64(branchReport.TotalComments)),
 			CodeLinesF:  utils.FormatCodeLines(float64(branchReport.TotalCodeLines)),
-		}
-
-		branches = append(branches, branchData)
+		})
 	}
 
 	return branches
 }
 
-func getRepositoryDetailData(repoName, branchName string) (*RepositoryDetailData, error) {
-	// Detect platform and read analysis results
-	platform, analysisFile, err := detectPlatformAndReadAnalysis()
+// getRepositoryDetailData builds the page of the repository with the given key.
+func getRepositoryDetailData(repoKey string) (*RepositoryDetailData, error) {
+	spec, branch, err := utils.FindRepository(resultsBaseDir, repoKey)
 	if err != nil {
-		return nil, fmt.Errorf("error reading analysis file: %v", err)
+		return nil, err
 	}
+	repoName := branch.RepoSlug
 
-	var analysisResult AnalysisResult
-	err = json.Unmarshal(analysisFile, &analysisResult)
-	if err != nil {
-		return nil, fmt.Errorf("error decoding analysis result file: %v", err)
-	}
-
-	// Find the repository in analysis results
-	var orgName string
-	var foundBranch *ProjectBranch
-	for _, branch := range analysisResult.ProjectBranches {
-		if branch.RepoSlug == repoName {
-			orgName = branch.Org
-			foundBranch = &branch
-			break
-		}
-	}
-
-	if foundBranch == nil {
-		return nil, fmt.Errorf("repository %s not found in analysis results", repoName)
-	}
-
-	// Read the byfile report for totals
-	// Use getFirstPartForPlatform with the branch object to get correct ProjectKey for Bitbucket
-	var firstPart string
-	if foundBranch != nil {
-		firstPart = getFirstPartForPlatform(platform, *foundBranch, repoName)
-	} else {
-		firstPart = getFirstPartForFilename(platform, orgName, repoName)
-	}
-	var byFileReportPath string
-	if platform == "file" {
-		byFileReportPath = buildSecurePath(byFileReportDir,
-			fmt.Sprintf("Result_%s_byfile.json", sanitizePathComponent(repoName)))
-	} else {
-		byFileReportPath = buildSecurePath(byFileReportDir,
-			fmt.Sprintf("Result_%s__%s__%s_byfile.json",
-				sanitizePathComponent(firstPart),
-				sanitizePathComponent(repoName),
-				sanitizePathComponent(branchName)))
-	}
-
+	byFileReportPath := spec.ByFilePath(resultsBaseDir, branch)
 	byFileData, err := os.ReadFile(byFileReportPath)
 	if err != nil {
 		return nil, fmt.Errorf("error reading byfile report %s: %v", byFileReportPath, err)
@@ -839,18 +718,7 @@ func getRepositoryDetailData(repoName, branchName string) (*RepositoryDetailData
 	}
 
 	// Read the bylanguage report for language breakdown
-	var byLanguageReportPath string
-	if platform == "file" {
-		byLanguageReportPath = buildSecurePath(byLanguageReportDir,
-			fmt.Sprintf("Result_%s.json", sanitizePathComponent(repoName)))
-	} else {
-		byLanguageReportPath = buildSecurePath(byLanguageReportDir,
-			fmt.Sprintf("Result_%s__%s__%s.json",
-				sanitizePathComponent(firstPart),
-				sanitizePathComponent(repoName),
-				sanitizePathComponent(branchName)))
-	}
-
+	byLanguageReportPath := spec.ByLanguagePath(resultsBaseDir, branch)
 	languageData, err := os.ReadFile(byLanguageReportPath)
 	if err != nil {
 		return nil, fmt.Errorf("error reading bylanguage report %s: %v", byLanguageReportPath, err)
@@ -872,7 +740,6 @@ func getRepositoryDetailData(repoName, branchName string) (*RepositoryDetailData
 
 	// The repository counts under the global set plus its own exclusions, and its switches
 	// address it by the same key the results page uses.
-	repoKey := utils.DeselectionKeyForRepo(platform, firstPart, repoName, branchName)
 	excluded := utils.LoadLanguageExclusion(resultsBaseDir).ForRepo(repoKey)
 
 	// What the repository leaves out by folder comes off every figure first, as if those
@@ -919,7 +786,7 @@ func getRepositoryDetailData(repoName, branchName string) (*RepositoryDetailData
 	})
 
 	// Get other branches by finding all byfile reports for this repository
-	otherBranches := getOtherBranchesData(orgName, repoName, branchName)
+	otherBranches := getOtherBranchesData(spec, branch)
 
 	totalLines := byFileReport.TotalLines - foldersTotal.Lines
 	totalBlankLines := byFileReport.TotalBlankLines - foldersTotal.BlankLines
@@ -928,8 +795,9 @@ func getRepositoryDetailData(repoName, branchName string) (*RepositoryDetailData
 
 	repoDetail := &RepositoryDetailData{
 		Repository:       repoName,
-		MainBranch:       branchName,
-		Organization:     orgName,
+		MainBranch:       branch.MainBranch,
+		Organization:     branch.Org,
+		Project:          spec.Project(branch),
 		TotalFiles:       len(byFileReport.Results) - foldersTotal.Files,
 		TotalLines:       totalLines,
 		TotalBlankLines:  totalBlankLines,
@@ -945,7 +813,7 @@ func getRepositoryDetailData(repoName, branchName string) (*RepositoryDetailData
 		FoldersCodeLines: foldersCodeLines,
 		FullCodeLines:    totalCodeLines + foldersCodeLines,
 		OtherBranches:    otherBranches,
-		Platform:         platform,
+		Platform:         spec.Name,
 		ShareOfTotal:     percentOf(totalCodeLines, snapshot().TotalCodeLines()),
 		RepoKey:          repoKey,
 		Deselected:       utils.LoadDeselectionSet(resultsBaseDir).Contains(repoKey),
@@ -982,93 +850,6 @@ func isPortOpen(port int) bool {
 	}
 	defer conn.Close()
 	return true
-}
-
-func ZipDirectory(source, target string) error {
-	zipFile, err := os.Create(target)
-	if err != nil {
-		return err
-	}
-	defer zipFile.Close()
-
-	zipWriter := zip.NewWriter(zipFile)
-	defer zipWriter.Close()
-
-	return filepath.Walk(source, func(file string, fi os.FileInfo, err error) error {
-		if err != nil {
-			return err
-		}
-
-		relativePath, err := filepath.Rel(filepath.Dir(source), file)
-		if err != nil {
-			return err
-		}
-
-		if fi.IsDir() {
-			_, err := zipWriter.Create(relativePath + "/")
-			return err
-		}
-
-		fileToZip, err := os.Open(file)
-		if err != nil {
-			return err
-		}
-		defer fileToZip.Close()
-
-		writer, err := zipWriter.Create(relativePath)
-		if err != nil {
-			return err
-		}
-
-		_, err = io.Copy(writer, fileToZip)
-		return err
-	})
-}
-
-// zipResults builds the archive of every result and serves it. The page asks for the two
-// in turn - ?prepare=1 builds it, ?ready=1 serves what was just built - because building a
-// large one takes a while, and the page can only tell the user so if it knows when it ends.
-//
-// A prepared archive is served once. A browser repeats the ?ready=1 address when a download
-// is retried, by when the selection may have changed, so it is then built again.
-func zipResults(w http.ResponseWriter, r *http.Request) {
-	prepared := zipPrepared.Swap(false)
-	if r.URL.Query().Get("ready") == "" || !prepared {
-		if err := buildResultsZip(); err != nil {
-			http.Error(w, "Error creating zip file", http.StatusInternalServerError)
-			return
-		}
-		if r.URL.Query().Get("prepare") != "" {
-			zipPrepared.Store(true)
-			w.WriteHeader(http.StatusNoContent)
-			return
-		}
-	}
-	w.Header().Set(contentTypeHeader, applicationZipType)
-	w.Header().Set("Content-Disposition", "attachment; filename="+resultsZipFile)
-	http.ServeFile(w, r, resultsZipFile)
-}
-
-const resultsZipFile = "Results.zip"
-
-// zipPrepared is whether the archive on disk was just prepared and not served yet.
-var zipPrepared atomic.Bool
-
-func buildResultsZip() error {
-	// Bring every offered report up to date first. Reports are generated on demand, so
-	// without this the archive could contain artifacts built from an earlier selection —
-	// and unlike a single download, nothing about a ZIP tells the recipient that.
-	// Results/customized is inside the tree, so both variants are picked up.
-	//
-	// A generation failure is logged rather than fatal: the archive still carries the
-	// per-repository results, which are what a user most needs from it.
-	regenerateMu.Lock()
-	if err := syncReportVariantsLocked(); err != nil {
-		fmt.Println("⚠️  report generation failed while building the archive:", err)
-	}
-	regenerateMu.Unlock()
-
-	return ZipDirectory("./Results", resultsZipFile)
 }
 
 // buildLanguageSummary converts raw language data into a sorted, percentage-annotated
@@ -1181,11 +962,6 @@ func loadApplicationData() (PageData, error) {
 	deselectedSet := utils.LoadDeselectionSet(resultsBaseDir)
 	excluded := utils.LoadLanguageExclusion(resultsBaseDir)
 
-	// Language totals are computed here from the per-repository result files rather than
-	// read from the generated code_lines_by_language.json. Reports are written on demand,
-	// so that file is not necessarily current — reading it could show a language chart
-	// describing a different repository set than this page's own table.
-	//
 	// Locals, not the package vars: publish is the only writer of those, so a failed load
 	// cannot leave the served view half-updated.
 	totals, repoTotals, err := utils.CollectResultTotals(resultsBaseDir, deselectedSet, excluded)
@@ -1217,19 +993,6 @@ func loadApplicationData() (PageData, error) {
 		}
 		return rawLanguages[i].Language < rawLanguages[j].Language
 	})
-
-	// Fall back to the aggregate file when the per-repository files yield nothing — an
-	// older or partial result set may have only the aggregate. The fallback is skipped
-	// when a selection is active, because that file describes a repository set the
-	// selection has not been applied to and would contradict the table.
-	if len(rawLanguages) == 0 && len(deselectedSet) == 0 {
-		if aggregate, readErr := os.ReadFile(codeLinesLanguageFile); readErr == nil {
-			if json.Unmarshal(aggregate, &rawLanguages) != nil {
-				rawLanguages = nil
-			}
-		}
-		countedByLanguage = nil // the aggregate carries no per-repository detail
-	}
 
 	languages := buildLanguageSummary(rawLanguages, excluded, countedByLanguage, excludedIn)
 	if len(deselectedSet) > 0 {
@@ -1438,220 +1201,9 @@ func buildScanSummaryView(summary *utils.ScanSummary, skippedCount, deselectedCo
 	}
 }
 
-// regenerateMu serializes every read, write and removal of the generated report files.
-// Generating overwrites shared files, so two concurrent requests could interleave writes
-// and leave the PDF, the CSV and the page describing different repository sets.
-//
-// It also owns the existence of the customized report directory: creating and deleting it
-// must both hold this lock, or a reset can remove the directory while an in-flight
-// rebuild is still writing it and the generator simply re-creates it afterwards.
-//
-// selectionMu separately serializes changes to the persisted selection. They are two
-// locks because a download that has to generate a report should not block on someone
-// changing the selection, nor the reverse.
-//
-// Lock order is selectionMu then regenerateMu — applyDeselection takes both. Nothing
-// acquires them the other way round; keep it that way.
-var (
-	regenerateMu sync.Mutex
-	selectionMu  sync.Mutex
-)
-
-// customizedReportsDir holds the reports that reflect the user's current selection.
-// They live in their own directory rather than beside the originals with a suffix, so
-// that browsing or zipping Results/ cannot mix the two sets up.
-var customizedReportsDir = utils.CustomizedReportsDir(resultsBaseDir)
-
-// reportVariant is one of the two report sets that can be served.
-type reportVariant struct {
-	// name identifies the variant in the state file.
-	name string
-	// customized reports whether the persisted selection applies. The full-scan variant
-	// ignores it, which is what keeps the original always available.
-	customized bool
-	// dir is the base directory this variant's artifacts are written under.
-	dir string
-}
-
-var (
-	fullScanVariant   = reportVariant{name: "full-scan", customized: false, dir: resultsBaseDir}
-	customizedVariant = reportVariant{name: "customized", customized: true, dir: customizedReportsDir}
-)
-
-// globalPDFPath and summary paths for a variant.
-func (v reportVariant) globalPDFPath() string { return filepath.Join(v.dir, "GlobalReport.pdf") }
-func (v reportVariant) languageTotalsPath() string {
-	return filepath.Join(v.dir, "code_lines_by_language.json")
-}
-func (v reportVariant) summaryCSVPath() string {
-	return filepath.Join(v.dir, "byfile-report", "csv-report", "repository_summary.csv")
-}
-
-// reportsState records which selection each variant's artifacts were built from, so a
-// download can tell whether they are current without regenerating every time.
-type reportsState struct {
-	// Stamps maps a variant name to the stamp its artifacts were built from.
-	Stamps map[string]string `json:"Stamps"`
-}
-
-func reportsStatePath() string {
-	return filepath.Join(configResultsDir, "reports_state.json")
-}
-
-// reportStamp fingerprints everything that would change a variant's content: the
-// selections it covers, and the identity of the scan itself. GlobalReport.json is
-// rewritten by every analysis run, so its modification time changes when a new scan
-// lands and invalidates artifacts built from the previous one.
-//
-// Only the customized variant reflects the selections. The full scan always covers every
-// repository counted under the default languages, so neither selection is part of its
-// stamp - changing one must not rebuild, let alone alter, the original report.
-func reportStamp(v reportVariant, deselected []utils.DeselectedRepo, excluded utils.LanguageExclusion) string {
-	keys := make([]string, 0, len(deselected))
-	if v.customized {
-		for _, repo := range deselected {
-			keys = append(keys, repo.Key)
-		}
-		sort.Strings(keys)
-	} else {
-		excluded = utils.DefaultLanguageExclusion()
-	}
-
-	scanID := "unknown"
-	if info, err := os.Stat(globalReportFile); err == nil {
-		scanID = fmt.Sprintf("%d-%d", info.ModTime().UnixNano(), info.Size())
-	}
-	scanID += "\x00" + generatorID()
-
-	sum := sha256.Sum256([]byte(v.name + "\x00" + scanID + "\x00" + strings.Join(keys, "\x00") +
-		"\x00languages\x00" + excluded.Fingerprint()))
-	return hex.EncodeToString(sum[:])
-}
-
-// generatorID identifies the program that builds the reports, so reports cached by an
-// earlier version are rebuilt after an upgrade rather than served with its layout. The
-// release alone is not enough - development builds all share one - so the binary's own
-// modification time is part of it.
-func generatorID() string {
-	id := assets.Version
-	if exe, err := os.Executable(); err == nil {
-		if info, err := os.Stat(exe); err == nil {
-			id += fmt.Sprintf("-%d", info.ModTime().UnixNano())
-		}
-	}
-	return id
-}
-
-func loadReportsState() reportsState {
-	state := reportsState{Stamps: map[string]string{}}
-	data, err := os.ReadFile(reportsStatePath())
-	if err != nil {
-		return state
-	}
-	if err := json.Unmarshal(data, &state); err != nil || state.Stamps == nil {
-		return reportsState{Stamps: map[string]string{}}
-	}
-	return state
-}
-
-func saveReportsState(state reportsState) error {
-	if err := os.MkdirAll(configResultsDir, 0755); err != nil {
-		return err
-	}
-	data, err := json.MarshalIndent(state, "", "    ")
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(reportsStatePath(), data, 0644)
-}
-
-// ensureReports generates a variant's artifacts if they are missing or were built from a
-// different selection, and does nothing when they are already current.
-//
-// Callers must hold regenerateMu: the check and the generation have to be atomic, or two
-// concurrent downloads both see "stale" and write over each other.
-func ensureReports(v reportVariant) error {
-	deselected := utils.LoadDeselectedRepos(resultsBaseDir)
-	excluded := utils.LoadLanguageExclusion(resultsBaseDir)
-	if v.customized && !selectionActive(deselected, excluded) {
-		// Neither selection departs from the full scan, so the customized variant would
-		// duplicate it. Callers should not offer it; treat a request for it as the full scan.
-		v = fullScanVariant
-	}
-
-	// Remove a summary PDF an earlier version left here, even when the reports are current:
-	// they are no longer rebuilt after an upgrade until a download asks for them, and the
-	// ZIP would otherwise hand the stale file on.
-	if err := utils.RemoveLegacySummaryPDF(v.dir); err != nil {
-		fmt.Println("⚠️  could not remove the obsolete repository summary PDF:", err)
-	}
-
-	want := reportStamp(v, deselected, excluded)
-	state := loadReportsState()
-
-	// A stamp match is only trustworthy if the files are actually still there.
-	if state.Stamps[v.name] == want && filesExist(
-		v.globalPDFPath(), v.summaryCSVPath(),
-	) {
-		return nil
-	}
-
-	if err := generateReports(v, deselected, excluded); err != nil {
-		return err
-	}
-
-	state.Stamps[v.name] = want
-	if err := saveReportsState(state); err != nil {
-		// The reports are on disk and correct; only the freshness record failed, which
-		// costs a needless regeneration next time rather than a wrong report.
-		fmt.Println("⚠️  could not record report freshness:", err)
-	}
-	return nil
-}
-
-func filesExist(paths ...string) bool {
-	for _, path := range paths {
-		if info, err := os.Stat(path); err != nil || info.Size() == 0 {
-			return false
-		}
-	}
-	return true
-}
-
-// generateReports writes one variant's artifacts. The full-scan variant passes an empty
-// selection, which is what makes the original always reproducible: the per-repository
-// result files are never modified, so it can be rebuilt at any time.
-func generateReports(v reportVariant, deselected []utils.DeselectedRepo, excluded utils.LanguageExclusion) error {
-	applied := deselected
-	if !v.customized {
-		// The original report: every repository, counted under the default languages.
-		applied = nil
-		excluded = utils.DefaultLanguageExclusion()
-	} else {
-		// Deselected repositories count nothing, so their own exclusions stay out of the
-		// report - its footer note would otherwise count repositories its per-repository
-		// section, which lists counted ones, does not show.
-		excluded = excluded.WithoutRepos(utils.DeselectionKeys(applied))
-	}
-
-	if err := utils.CreateGlobalReportWith(resultsBaseDir, utils.GlobalReportOptions{
-		Deselected:         applied,
-		Excluded:           excluded,
-		PDFPath:            v.globalPDFPath(),
-		LanguageTotalsPath: v.languageTotalsPath(),
-	}); err != nil {
-		return fmt.Errorf("cannot generate global report: %w", err)
-	}
-
-	if err := utils.GenerateRepositorySummaryReportsWith(resultsBaseDir, utils.SummaryReportOptions{
-		Deselected: utils.DeselectionKeys(applied),
-		Excluded:   excluded,
-		OutputDir:  v.dir,
-	}); err != nil {
-		return fmt.Errorf("cannot generate repository summary reports: %w", err)
-	}
-	return nil
-}
+// selectionMu serializes changes to the persisted selection. A download holds it too, so
+// that a report never mixes two selections.
+var selectionMu sync.Mutex
 
 // DeselectionRequest is the payload of POST /api/deselected: the keys of the
 // repositories to leave out of every total. An empty list restores the full scan.
@@ -1675,8 +1227,7 @@ type DeselectionResponse struct {
 	Ignored             int    `json:"Ignored"` // submitted keys that match no analyzed repository
 }
 
-// handleDeselected persists a new selection, regenerates every report from it, and
-// republishes the page data.
+// handleDeselected persists a new selection and republishes the page data.
 //
 // GET returns the repositories currently deselected. POST replaces the selection
 // wholesale — the client always sends the complete list, so there is no partial
@@ -1711,15 +1262,6 @@ func handleDeselected(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		// Reports are rebuilt in the background rather than before responding. A download
-		// generates on demand anyway (see handleReport), so this exists only so that
-		// anyone reading Results/ directly — a script, a CI job, someone opening the
-		// folder — finds current files without having clicked a link first.
-		//
-		// Spawned here rather than inside applyDeselection so that the apply logic stays
-		// synchronous and testable.
-		go rebuildReportsInBackground()
-
 		w.Header().Set(contentTypeHeader, applicationJSONType)
 		json.NewEncoder(w).Encode(resp)
 
@@ -1728,8 +1270,8 @@ func handleDeselected(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// applyDeselection validates the requested keys, persists them, regenerates the
-// reports and republishes the page data. Callers must hold regenerateMu.
+// applyDeselection validates the requested keys, persists them and republishes the page
+// data. Callers must hold selectionMu.
 func applyDeselection(keys []string) (*DeselectionResponse, error) {
 	// Every repository known to this result set, keyed as the checkboxes key it.
 	// Reloading rather than trusting the snapshot means a key that was deselected a
@@ -1784,25 +1326,6 @@ func applyDeselection(keys []string) (*DeselectionResponse, error) {
 		return nil, fmt.Errorf("cannot save selection: %w", err)
 	}
 
-	// With no selection left, the customized reports describe nothing. They are
-	// filtered, understated reports under ordinary file names, and the ZIP archives the
-	// whole tree — so leaving them behind means a reset user can still hand over an
-	// understated report believing it is current. Delete them rather than rely on the
-	// download links no longer being offered.
-	//
-	// Under regenerateMu, because a rebuild spawned by an earlier request may still be
-	// writing that directory: removing it without the lock lets the generator re-create
-	// it immediately afterwards, restoring the very files this is deleting.
-	// A changed language selection still needs them, so only a return to the full scan
-	// on both counts removes them.
-	if !selectionActive(records, utils.LoadLanguageExclusion(resultsBaseDir)) {
-		if err := clearCustomizedReportsLocked(); err != nil {
-			return nil, err
-		}
-	}
-
-	// The page is rebuilt from the result files in memory, so it is correct as soon as
-	// the selection is saved — no PDF work is needed to answer this request.
 	pd, err := loadApplicationData()
 	if err != nil {
 		return nil, fmt.Errorf("cannot reload results: %w", err)
@@ -1874,10 +1397,6 @@ func handleExcludedLanguages(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-
-		// As for a deselection: downloads regenerate on demand, this only keeps the files
-		// on disk current for anyone reading Results/ directly.
-		go rebuildReportsInBackground()
 
 		w.Header().Set(contentTypeHeader, applicationJSONType)
 		json.NewEncoder(w).Encode(resp)
@@ -1955,14 +1474,6 @@ func applyLanguageExclusion(requested []string) (*LanguageExclusionResponse, err
 
 	if err := utils.SaveLanguageExclusion(resultsBaseDir, excluded); err != nil {
 		return nil, fmt.Errorf("cannot save language selection: %w", err)
-	}
-
-	// Back on the defaults with nothing deselected, the customized reports describe a
-	// selection that no longer exists - removed for the reason applyDeselection gives.
-	if !selectionActive(utils.LoadDeselectedRepos(resultsBaseDir), excluded) {
-		if err := clearCustomizedReportsLocked(); err != nil {
-			return nil, err
-		}
 	}
 
 	pd, err := loadApplicationData()
@@ -2084,8 +1595,6 @@ func handleRepoLanguages(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	go rebuildReportsInBackground()
-
 	w.Header().Set(contentTypeHeader, applicationJSONType)
 	json.NewEncoder(w).Encode(resp)
 }
@@ -2156,8 +1665,6 @@ func handleRepoFolders(w http.ResponseWriter, r *http.Request) {
 		writeRepoChangeError(w, err)
 		return
 	}
-	go rebuildReportsInBackground()
-
 	w.Header().Set(contentTypeHeader, applicationJSONType)
 	json.NewEncoder(w).Encode(resp)
 }
@@ -2218,11 +1725,6 @@ func applyRepoFolderChange(req RepoFolderRequest) (*RepoFolderResponse, error) {
 	updated := current.WithFolderCuts(cuts)
 	if err := utils.SaveFolderCuts(resultsBaseDir, updated); err != nil {
 		return nil, fmt.Errorf("cannot save folder selection: %w", err)
-	}
-	if !selectionActive(utils.LoadDeselectedRepos(resultsBaseDir), updated) {
-		if err := clearCustomizedReportsLocked(); err != nil {
-			return nil, err
-		}
 	}
 	pd, err := loadApplicationData()
 	if err != nil {
@@ -2410,12 +1912,6 @@ func applyRepoLanguageChange(req RepoLanguageRequest) (*RepoLanguageResponse, er
 			return nil, err
 		}
 	}
-	if !selectionActive(utils.LoadDeselectedRepos(resultsBaseDir), updated) {
-		if err := clearCustomizedReportsLocked(); err != nil {
-			return nil, err
-		}
-	}
-
 	pd, err := loadApplicationData()
 	if err != nil {
 		return nil, fmt.Errorf("cannot reload results: %w", err)
@@ -2520,8 +2016,6 @@ func handleResetSelection(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	go rebuildReportsInBackground()
-
 	pd := snapshot()
 	w.Header().Set(contentTypeHeader, applicationJSONType)
 	json.NewEncoder(w).Encode(map[string]string{"TotalLinesOfCode": pd.GlobalReport.TotalLinesOfCode})
@@ -2536,9 +2030,6 @@ func resetSelection() error {
 	if err := utils.ClearLanguageExclusion(resultsBaseDir); err != nil {
 		return fmt.Errorf("cannot clear language selection: %w", err)
 	}
-	if err := clearCustomizedReportsLocked(); err != nil {
-		return err
-	}
 	pd, err := loadApplicationData()
 	if err != nil {
 		return fmt.Errorf("cannot reload results: %w", err)
@@ -2548,147 +2039,68 @@ func resetSelection() error {
 }
 
 // selectionActive reports whether the page's totals depart from the full scan: some
-// repositories are deselected, or the language selection is not the default one. Either
-// is enough to give the customized report variant something to describe.
+// repositories are deselected, or the language selection is not the default one.
 func selectionActive(deselected []utils.DeselectedRepo, excluded utils.LanguageExclusion) bool {
 	return len(deselected) > 0 || !excluded.IsDefault()
 }
 
-// persistedSelectionActive is selectionActive for the selections saved on disk.
-func persistedSelectionActive() bool {
-	return selectionActive(utils.LoadDeselectedRepos(resultsBaseDir), utils.LoadLanguageExclusion(resultsBaseDir))
+// report is a file the dashboard offers for download.
+type report struct {
+	contentType string
+	filename    string // with a %s for what it covers
+	write       func(w io.Writer, resultsDir string, selection utils.ReportSelection) error
 }
 
-// clearCustomizedReportsLocked removes the customized reports under regenerateMu, because
-// a rebuild spawned by an earlier request may still be writing that directory: removing it
-// without the lock lets the generator re-create it immediately afterwards, restoring the
-// very files this is deleting.
-func clearCustomizedReportsLocked() error {
-	regenerateMu.Lock()
-	err := utils.ClearCustomizedReports(resultsBaseDir)
-	regenerateMu.Unlock()
-	if err != nil {
-		return fmt.Errorf("cannot remove stale customized reports: %w", err)
-	}
-	return nil
+// reports are the downloads, by their name under /reports/.
+var reports = map[string]report{
+	"global-report.pdf":      {"application/pdf", "GlobalReport_%s.pdf", utils.WriteGlobalReport},
+	"repository-summary.csv": {"text/csv; charset=utf-8", "RepositorySummary_%s.csv", utils.WriteRepositoryCSV},
 }
 
-// requestedReport maps a URL name to the artifact it serves and the download file name
-// offered for it.
-type requestedReport struct {
-	variant  reportVariant
-	path     func(reportVariant) string
-	filename string
-}
-
-// reportRoutes is the set of downloadable reports. The full-scan entries keep their
-// original URLs so existing links and bookmarks still work, and they always describe
-// the whole scan regardless of any selection.
+// handleReport builds the requested report for what the page counts right now, and sends
+// it without keeping a copy: a report left on disk would go stale with the next change.
 //
-// Download file names are explicit and self-describing because these files get detached
-// from the dashboard and emailed: two PDFs called GlobalReport.pdf that disagree about
-// the total would be genuinely dangerous.
-var reportRoutes = map[string]requestedReport{
-	"global-report.pdf": {fullScanVariant, reportVariant.globalPDFPath, "GlobalReport_full-scan.pdf"},
-	"repository-summary.csv": {fullScanVariant, reportVariant.summaryCSVPath,
-		"RepositorySummary_full-scan.csv"},
-
-	"global-report-customized.pdf": {customizedVariant, reportVariant.globalPDFPath,
-		"GlobalReport_selection.pdf"},
-	"repository-summary-customized.csv": {customizedVariant, reportVariant.summaryCSVPath,
-		"RepositorySummary_selection.csv"},
-}
-
-// handleReport serves a report, generating it first if it is missing or was built from a
-// different selection. Generating on access rather than when the selection changes means
-// the user never waits for PDF work they might not need, and a report is never served
-// stale.
+// The file is named after what it covers, because it gets detached from the dashboard and
+// emailed: two files called GlobalReport.pdf that disagree about the total would be
+// genuinely dangerous.
 func handleReport(w http.ResponseWriter, r *http.Request) {
-	name := strings.TrimPrefix(r.URL.Path, "/reports/")
-	route, ok := reportRoutes[name]
+	requested, ok := reports[strings.TrimPrefix(r.URL.Path, "/reports/")]
 	if !ok {
 		http.NotFound(w, r)
 		return
 	}
 
-	variant := route.variant
-	filename := route.filename
-	if variant.customized && !persistedSelectionActive() {
-		// No selection applies, so there is no distinct customized report to serve.
-		// Fall back to the full scan rather than 404 on a link left over from a
-		// selection that has since been reset.
-		variant = fullScanVariant
-		filename = reportRoutes[strings.Replace(name, "-customized", "", 1)].filename
-	}
-
-	regenerateMu.Lock()
-	err := ensureReports(variant)
-	regenerateMu.Unlock()
+	// Built in memory first, so a failure is answered as one instead of as a broken file.
+	var file bytes.Buffer
+	scope, err := writeReport(&file, requested)
 	if err != nil {
 		http.Error(w, fmt.Sprintf("Could not generate the report: %v", err), http.StatusInternalServerError)
 		return
 	}
 
-	filePath := route.path(variant)
-	if _, statErr := os.Stat(filePath); statErr != nil {
-		http.Error(w, "Report not available", http.StatusNotFound)
-		return
-	}
-
-	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", filename))
-	http.ServeFile(w, r, filePath)
+	w.Header().Set(contentTypeHeader, requested.contentType)
+	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", fmt.Sprintf(requested.filename, scope)))
+	_, _ = file.WriteTo(w)
 }
 
-// rebuildReportsInBackground brings every offered report up to date without blocking a
-// request. Failures are logged, not surfaced: the next download regenerates on demand and
-// reports the error to whoever is actually waiting for the file.
-func rebuildReportsInBackground() {
-	regenerateMu.Lock()
-	defer regenerateMu.Unlock()
-	if err := syncReportVariantsLocked(); err != nil {
-		fmt.Println("⚠️  background report generation failed:", err)
-	}
-}
+// writeReport writes a report under the current selection and names what it covers.
+func writeReport(w io.Writer, requested report) (scope string, err error) {
+	selectionMu.Lock()
+	defer selectionMu.Unlock()
 
-// syncReportVariantsLocked makes the report files on disk match the current selection:
-// the variants that should exist are generated, and the customized directory is removed
-// when no selection applies to it.
-//
-// The removal is repeated here rather than trusted to have happened at reset time so the
-// state converges from any starting point — a crash between saving an empty selection and
-// deleting the directory would otherwise leave understated reports in the tree for good.
-//
-// Callers must hold regenerateMu.
-func syncReportVariantsLocked() error {
-	variants := variantsToBuild()
-
-	customizedApplies := false
-	for _, v := range variants {
-		if v.customized {
-			customizedApplies = true
-		}
+	deselected := utils.LoadDeselectedRepos(resultsBaseDir)
+	excluded := utils.LoadLanguageExclusion(resultsBaseDir)
+	scope = "full-scan"
+	if selectionActive(deselected, excluded) {
+		scope = "selection"
 	}
-	if !customizedApplies {
-		if err := utils.ClearCustomizedReports(resultsBaseDir); err != nil {
-			return fmt.Errorf("cannot remove stale customized reports: %w", err)
-		}
-	}
-
-	for _, v := range variants {
-		if err := ensureReports(v); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// variantsToBuild returns the report variants worth having on disk right now: the full
-// scan always, plus the customized set only when a selection actually exists.
-func variantsToBuild() []reportVariant {
-	if !persistedSelectionActive() {
-		return []reportVariant{fullScanVariant}
-	}
-	return []reportVariant{fullScanVariant, customizedVariant}
+	return scope, requested.write(w, resultsBaseDir, utils.ReportSelection{
+		Deselected: deselected,
+		// Deselected repositories count nothing, so their own exclusions stay out of the
+		// report - its footer note would otherwise count repositories its per-repository
+		// section, which lists counted ones, does not show.
+		Excluded: excluded.WithoutRepos(utils.DeselectionKeys(deselected)),
+	})
 }
 
 // setupHTTPHandlers configures all HTTP route handlers. pageData seeds the view;
@@ -2709,14 +2121,6 @@ func setupHTTPHandlers(pageData PageData) {
 	http.HandleFunc("/api/repo-languages", handleRepoLanguages)
 	http.HandleFunc("/api/repo-folders", handleRepoFolders)
 	http.HandleFunc("/api/reset-selection", handleResetSelection)
-
-	http.HandleFunc("/download", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodGet {
-			zipResults(w, r)
-			return
-		}
-		http.Error(w, "❌ Method not allowed", http.StatusMethodNotAllowed)
-	})
 
 	http.HandleFunc("/reports/", handleReport)
 
@@ -2759,25 +2163,7 @@ func setupHTTPHandlers(pageData PageData) {
 
 	// Repository Detail Page Handler
 	http.HandleFunc("/repository/", func(w http.ResponseWriter, r *http.Request) {
-		// Parse URL path to extract repository name and branch.
-		// Branch names may contain "/" (e.g. feature/my-branch), so split on
-		// the first "/" only: everything after is the branch name.
-		rest := strings.TrimPrefix(r.URL.Path, "/repository/")
-		slashIdx := strings.Index(rest, "/")
-		if slashIdx < 0 {
-			http.Error(w, "Invalid repository URL", http.StatusBadRequest)
-			return
-		}
-
-		repoName := rest[:slashIdx]
-		branchName := rest[slashIdx+1:]
-		if repoName == "" || branchName == "" {
-			http.Error(w, "Invalid repository URL", http.StatusBadRequest)
-			return
-		}
-
-		// Get repository detail data
-		repoData, err := getRepositoryDetailData(repoName, branchName)
+		repoData, err := getRepositoryDetailData(strings.TrimPrefix(r.URL.Path, "/repository/"))
 		if err != nil {
 			http.Error(w, fmt.Sprintf("Error loading repository data: %v", err), http.StatusInternalServerError)
 			return
@@ -2853,9 +2239,6 @@ func main() {
 		os.Exit(0)
 	}
 
-	// No report generation at startup: reports are built when they are first requested,
-	// and a stale one cannot be served because the freshness stamp covers both the
-	// selection and the scan identity.
 	if deselected := utils.LoadDeselectedRepos(resultsBaseDir); len(deselected) > 0 {
 		fmt.Printf("ℹ️  %d repositories are deselected — totals exclude them\n", len(deselected))
 	}

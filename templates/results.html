@@ -131,15 +131,15 @@
                 </tr>
               </thead>
               <tbody id="repositoryTableBody">
-                {{$gitlab := eq .Platform "gitlab"}}{{$total := .TotalCodeLines}}{{$largest := .LargestCodeLines}}
+                {{$owner := .NamesOwner}}{{$total := .TotalCodeLines}}{{$largest := .LargestCodeLines}}
                 {{/* One loop over TableRows, not counted-then-left-out: a repository left out
                      keeps its place, so it stays where the user was looking. */}}
                 {{range .TableRows}}
-                <tr{{if .Deselected}} class="left-out"{{end}} data-key="{{.Key}}" data-repository="{{if $gitlab}}{{.Org}}/{{end}}{{.Repository}}" data-branch="{{.Branch}}" data-language="{{.PrimaryLanguage}}" data-codelines="{{.CodeLines}}"{{if $.Changed .}} data-changed{{end}}>
+                <tr{{if .Deselected}} class="left-out"{{end}} data-key="{{.Key}}" data-repository="{{if and $owner .Org}}{{.Org}}/{{end}}{{.Repository}}" data-branch="{{.Branch}}" data-language="{{.PrimaryLanguage}}" data-codelines="{{.CodeLines}}"{{if $.Changed .}} data-changed{{end}}>
                   <td><input type="checkbox" autocomplete="off" class="repo-select" {{if not .Deselected}}checked {{end}}value="{{.Key}}" aria-label="Count {{.Repository}}"></td>
                   <td class="row-num muted">{{if .Deselected}}&mdash;{{else}}{{.Number}}{{end}}</td>
                   <td>
-                    {{if and $gitlab .Org}}<span class="muted small">{{.Org}} / </span>{{end}}<a class="repo" href="/repository/{{.Repository}}/{{.Branch}}">{{.Repository}}</a>
+                    {{if and $owner .Org}}<span class="muted small">{{.Org}} / </span>{{end}}<a class="repo" href="{{repositoryURL .Key}}">{{.Repository}}</a>
                     {{if .Deselected}}<span class="badge">left out</span>{{else if .FoldersLeftOut}}<span class="badge">{{plural (len .FoldersLeftOut) "folder"}} left out</span>{{end}}
                   </td>
                   <td class="muted">{{.Branch}}</td>
@@ -459,6 +459,6 @@
 
 {{/* A repository's two largest languages, each counted or left out for this repository
      alone. The rest are on its page. */}}
-{{define "languageChips"}}{{range topChips .}}<label class="chip{{if .Excluded}} excluded{{end}}" title="{{if and .Excluded $.Deselected}}Switch on to count {{.Language}} and select {{$.Repository}} again{{else if .Excluded}}Left out of {{$.Repository}}{{else}}Untick to leave {{.Language}} out of {{$.Repository}}{{end}}"><input type="checkbox" autocomplete="off" class="repo-lang-toggle" data-key="{{$.Key}}" value="{{.Language}}" aria-label="Count {{.Language}} in {{$.Repository}}"{{if not .Excluded}} checked{{end}}> {{.Language}} <small>{{.CodeLinesF}}</small></label>{{else}}<span class="muted">&mdash;</span>{{end}}{{with moreLanguages .}}<a class="small" href="/repository/{{$.Repository}}/{{$.Branch}}" title="See every language of {{$.Repository}}">+{{.}}</a>{{end}}{{end}}
+{{define "languageChips"}}{{range topChips .}}<label class="chip{{if .Excluded}} excluded{{end}}" title="{{if and .Excluded $.Deselected}}Switch on to count {{.Language}} and select {{$.Repository}} again{{else if .Excluded}}Left out of {{$.Repository}}{{else}}Untick to leave {{.Language}} out of {{$.Repository}}{{end}}"><input type="checkbox" autocomplete="off" class="repo-lang-toggle" data-key="{{$.Key}}" value="{{.Language}}" aria-label="Count {{.Language}} in {{$.Repository}}"{{if not .Excluded}} checked{{end}}> {{.Language}} <small>{{.CodeLinesF}}</small></label>{{else}}<span class="muted">&mdash;</span>{{end}}{{with moreLanguages .}}<a class="small" href="{{repositoryURL $.Key}}" title="See every language of {{$.Repository}}">+{{.}}</a>{{end}}{{end}}
 
 {{define "notCountedList"}}<ul>{{range .}}<li><span>{{with .Org}}{{.}} / {{end}}{{.Repository}}</span>{{with .LastPush}}<em>last push {{.}}</em>{{end}}</li>{{end}}</ul>{{end}}

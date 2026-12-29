@@ -268,131 +268,44 @@ func TestLanguageSelectionCombinesWithDeselection(t *testing.T) {
 	}
 }
 
-func TestLanguageSelectionLeavesFullScanReportAlone(t *testing.T) {
+func TestReportsFollowTheLanguageSelection(t *testing.T) {
 	setupLanguageFixture(t)
 
-	if rec := serveReport(t, reportGlobal); rec.Code != http.StatusOK {
-		t.Fatalf("first request failed: %d", rec.Code)
+	checkFullScan := func() {
+		t.Helper()
+		text := readReport(t, reportPDF)
+		if !strings.Contains(text, defaultLanguagesLOC) || !strings.Contains(text, "JSON and YAML are excluded") {
+			t.Errorf("the full-scan report should have the default total %s and note", defaultLanguagesLOC)
+		}
+		if csv := readReport(t, reportCSV); !strings.Contains(csv, "keep,main,1900,150,150,1100,") {
+			t.Errorf("full-scan CSV should count keep at the default 1100:\n%s", csv)
+		}
 	}
-	before, err := os.ReadFile(fullScanVariant.globalPDFPath())
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// The full scan is the original report: every repository, default languages. A
-	// language selection must neither alter it nor trigger a rebuild of it.
-	if _, err := applyLanguageExclusion([]string{"JSON"}); err != nil {
-		t.Fatalf(msgApplyLanguages, err)
-	}
-	if rec := serveReport(t, reportGlobal); rec.Code != http.StatusOK {
-		t.Fatalf("second request failed: %d", rec.Code)
-	}
-	after, err := os.ReadFile(fullScanVariant.globalPDFPath())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(before, after) {
-		t.Error("the full-scan report changed after a language selection")
-	}
-	text := pdfText(t, fullScanVariant.globalPDFPath())
-	if !strings.Contains(text, defaultLanguagesLOC) || !strings.Contains(text, "JSON and YAML are excluded") {
-		t.Errorf("the full-scan report should keep the default total %s and note", defaultLanguagesLOC)
-	}
-
-	if rec := serveReport(t, reportSummaryCSV); rec.Code != http.StatusOK {
-		t.Fatalf("summary CSV request failed: %d", rec.Code)
-	}
-	csv, err := os.ReadFile(fullScanVariant.summaryCSVPath())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(csv), "1100") || strings.Contains(string(csv), "1400") {
-		t.Errorf("full-scan CSV should count keep at the default 1100:\n%s", csv)
-	}
-}
-
-func TestLanguageSelectionProducesCustomizedReports(t *testing.T) {
-	setupLanguageFixture(t)
+	checkFullScan()
 
 	if _, err := applyLanguageExclusion([]string{"JSON"}); err != nil {
 		t.Fatalf(msgApplyLanguages, err)
 	}
-
-	rec := serveReport(t, reportGlobalCustomized)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("customized request failed: %d", rec.Code)
-	}
-	if cd := rec.Header().Get("Content-Disposition"); !strings.Contains(cd, "selection") {
-		t.Errorf("Content-Disposition = %q, want the selection variant", cd)
-	}
-	text := pdfText(t, customizedVariant.globalPDFPath())
+	text := readReport(t, reportPDF)
 	if !strings.Contains(text, yamlCountedLOC) {
 		t.Errorf("the selection report should be recounted to %s", yamlCountedLOC)
 	}
 	if !strings.Contains(text, "Excluded from the total: JSON.") {
 		t.Error("the selection report footer should name the languages it leaves out")
 	}
-
-	if rec := serveReport(t, "repository-summary-customized.csv"); rec.Code != http.StatusOK {
-		t.Fatalf("customized CSV request failed: %d", rec.Code)
-	}
-	csv, err := os.ReadFile(customizedVariant.summaryCSVPath())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(csv), "1400") {
+	if csv := readReport(t, reportCSV); !strings.Contains(csv, "keep,main,1900,150,150,1400,") {
 		t.Errorf("selection CSV should count keep at 1400 once YAML counts:\n%s", csv)
 	}
-
-	// Offered on the page even though no repository is deselected.
+	// Said on the page even though no repository is deselected.
 	out := renderTemplate(t, snapshot())
 	if !strings.Contains(out, "Added by you:</b> YAML.") || !strings.Contains(out, "300 lines more than the full scan") {
 		t.Error("the page should say a language was added to the full scan")
 	}
-}
 
-func TestReturningToDefaultLanguagesRemovesCustomizedReports(t *testing.T) {
-	setupLanguageFixture(t)
-
-	if _, err := applyLanguageExclusion([]string{"JSON"}); err != nil {
-		t.Fatalf(msgApplyLanguages, err)
-	}
-	if rec := serveReport(t, reportGlobalCustomized); rec.Code != http.StatusOK {
-		t.Fatalf("customized request failed: %d", rec.Code)
-	}
-
-	// A deselection keeps them alive even once the languages are back to the defaults.
-	if _, err := applyDeselection([]string{keyDrop}); err != nil {
-		t.Fatalf(msgApplyDeselection, err)
-	}
 	if _, err := applyLanguageExclusion(utils.DefaultExcludedLanguages); err != nil {
 		t.Fatalf(msgApplyLanguages, err)
 	}
-	if !strings.Contains(renderTemplate(t, snapshot()), "global-report-customized.pdf") {
-		t.Error("with a repository still deselected the selection reports must stay on offer")
-	}
-
-	// Clearing the deselection leaves nothing to describe: the files go.
-	if _, err := applyDeselection(nil); err != nil {
-		t.Fatalf(msgApplyDeselection, err)
-	}
-	if _, err := os.Stat(customizedVariant.globalPDFPath()); !os.IsNotExist(err) {
-		t.Errorf("customized reports should be removed once both selections are back to the full scan (err=%v)", err)
-	}
-
-	// And the other order: languages last.
-	if _, err := applyLanguageExclusion([]string{"JSON"}); err != nil {
-		t.Fatalf(msgApplyLanguages, err)
-	}
-	if rec := serveReport(t, reportGlobalCustomized); rec.Code != http.StatusOK {
-		t.Fatalf("customized request failed: %d", rec.Code)
-	}
-	if _, err := applyLanguageExclusion(utils.DefaultExcludedLanguages); err != nil {
-		t.Fatalf(msgApplyLanguages, err)
-	}
-	if _, err := os.Stat(customizedVariant.globalPDFPath()); !os.IsNotExist(err) {
-		t.Errorf("returning to the default languages should remove the customized reports (err=%v)", err)
-	}
+	checkFullScan()
 	if strings.Contains(renderTemplate(t, snapshot()), `id="leftOut"`) {
 		t.Error("with no selection the page should not say anything was changed")
 	}
@@ -401,7 +314,7 @@ func TestReturningToDefaultLanguagesRemovesCustomizedReports(t *testing.T) {
 func TestRepositoryDetailFollowsLanguageSelection(t *testing.T) {
 	setupLanguageFixture(t)
 
-	detail, err := getRepositoryDetailData(repoKeep, branchMain)
+	detail, err := getRepositoryDetailData(keyKeep)
 	if err != nil {
 		t.Fatalf("getRepositoryDetailData: %v", err)
 	}
@@ -412,7 +325,7 @@ func TestRepositoryDetailFollowsLanguageSelection(t *testing.T) {
 	if _, err := applyLanguageExclusion(nil); err != nil {
 		t.Fatalf(msgApplyLanguages, err)
 	}
-	detail, err = getRepositoryDetailData(repoKeep, branchMain)
+	detail, err = getRepositoryDetailData(keyKeep)
 	if err != nil {
 		t.Fatalf("getRepositoryDetailData: %v", err)
 	}
@@ -610,10 +523,7 @@ func TestLegacyGlobalReportIsRecounted(t *testing.T) {
 	}
 
 	// The full-scan PDF is recounted the same way.
-	if rec := serveReport(t, reportGlobal); rec.Code != http.StatusOK {
-		t.Fatalf("report request failed: %d", rec.Code)
-	}
-	if text := pdfText(t, fullScanVariant.globalPDFPath()); !strings.Contains(text, defaultLanguagesLOC) || strings.Contains(text, yamlCountedLOC) {
+	if text := readReport(t, reportPDF); !strings.Contains(text, defaultLanguagesLOC) || strings.Contains(text, yamlCountedLOC) {
 		t.Errorf("the full-scan PDF should show the recounted %s, not the legacy %s", defaultLanguagesLOC, yamlCountedLOC)
 	}
 }

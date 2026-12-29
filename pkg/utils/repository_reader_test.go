@@ -128,11 +128,21 @@ func TestDetectPlatformReportsNothingFound(t *testing.T) {
 	}
 }
 
+// preferredByName indexes the preferred branches of a GitHub inventory by repository.
+func preferredByName(branches []ProjectBranch) map[string]ProjectBranch {
+	spec, _ := PlatformSpecFor("github")
+	byName := map[string]ProjectBranch{}
+	for _, branch := range spec.PreferredBranches(branches) {
+		byName[branch.RepoSlug] = branch
+	}
+	return byName
+}
+
 func TestPreferredBranchesKeepsFirstWhenNoneIsMain(t *testing.T) {
 	// In all-branches mode a repository can have several branches and none that counts as
 	// a main branch. Which one is reported is arbitrary, but it must not change: it decides
 	// whose line counts appear for that repository. First encountered wins.
-	got := PreferredBranches([]ProjectBranch{
+	got := preferredByName([]ProjectBranch{
 		{RepoSlug: "svc", MainBranch: "feature/a"},
 		{RepoSlug: "svc", MainBranch: "feature/b"},
 		{RepoSlug: "svc", MainBranch: "feature/c"},
@@ -150,49 +160,15 @@ func TestPreferredBranchesMainWinsFromAnyPosition(t *testing.T) {
 		{{RepoSlug: "svc", MainBranch: "feature/a"}, {RepoSlug: "svc", MainBranch: testBranchMain},
 			{RepoSlug: "svc", MainBranch: "feature/b"}},
 	} {
-		if got := PreferredBranches(order); got["svc"].MainBranch != testBranchMain {
+		if got := preferredByName(order); got["svc"].MainBranch != testBranchMain {
 			t.Errorf("kept %q, want the main branch", got["svc"].MainBranch)
-		}
-	}
-}
-
-func TestPreferredBranchesMatchesTheOriginalNestedCondition(t *testing.T) {
-	// The original spelling nested two conditions. This pins that the flattened form
-	// agrees with it for every combination of (already seen, new is main, existing is
-	// main) — the property that makes the simplification safe rather than merely tidier.
-	original := func(preferred map[string]ProjectBranch, branch ProjectBranch) bool {
-		existing, exists := preferred[branch.RepoSlug]
-		if !exists || isMainBranch(branch.MainBranch) {
-			return !exists || isMainBranch(branch.MainBranch) || !isMainBranch(existing.MainBranch)
-		}
-		return false
-	}
-
-	branchNames := []string{testBranchMain, "feature/a"}
-	for _, existingBranch := range branchNames {
-		for _, newBranch := range branchNames {
-			for _, seen := range []bool{false, true} {
-				state := map[string]ProjectBranch{}
-				if seen {
-					state["svc"] = ProjectBranch{RepoSlug: "svc", MainBranch: existingBranch}
-				}
-				candidate := ProjectBranch{RepoSlug: "svc", MainBranch: newBranch}
-
-				_, isSeen := state["svc"]
-				flattened := !isSeen || isMainBranch(candidate.MainBranch)
-
-				if flattened != original(state, candidate) {
-					t.Errorf("seen=%v existing=%q new=%q: flattened=%v, original=%v",
-						seen, existingBranch, newBranch, flattened, original(state, candidate))
-				}
-			}
 		}
 	}
 }
 
 func TestPreferredBranchesPrefersMain(t *testing.T) {
 	// An all-branches scan records several entries per repository; the summaries show one.
-	got := PreferredBranches([]ProjectBranch{
+	got := preferredByName([]ProjectBranch{
 		{RepoSlug: "svc", MainBranch: "feature/x"},
 		{RepoSlug: "svc", MainBranch: testBranchMain},
 		{RepoSlug: "other", MainBranch: "release/2"},
@@ -237,6 +213,20 @@ func writeRepoFixture(t *testing.T, base, platform string, branch ProjectBranch,
 	}
 	byLang, _ := json.Marshal(map[string]any{"Results": langs})
 	if err := os.WriteFile(spec.ByLanguagePath(base, branch), byLang, 0644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// writeRepoFixtures lays out a scan of several repositories, one line count per branch,
+// all of it Go.
+func writeRepoFixtures(t *testing.T, base, platform string, branches []ProjectBranch, code ...int) {
+	t.Helper()
+	for i, branch := range branches {
+		writeRepoFixture(t, base, platform, branch, code[i], []LanguageShare{{Language: "Go", CodeLines: code[i]}})
+	}
+	spec, _ := PlatformSpecFor(platform)
+	inventory, _ := json.Marshal(AnalysisResult{NumRepositories: len(branches), ProjectBranches: branches})
+	if err := os.WriteFile(spec.InventoryPath(base), inventory, 0644); err != nil {
 		t.Fatal(err)
 	}
 }

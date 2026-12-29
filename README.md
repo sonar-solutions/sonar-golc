@@ -11,7 +11,7 @@
 
 **GoLC** counts physical lines of source code across all programming languages supported by [SonarQube](https://www.sonarsource.com/knowledge/languages/), without running a full Sonar analysis.
 
-It connects to your DevOps platform, counts one branch per repository, and presents the results in an interactive web dashboard with PDF, JSON, and CSV exports.
+It connects to your DevOps platform, counts one branch per repository, and presents the results in an interactive web dashboard with a PDF report and a CSV of every repository.
 
 **Supported platforms:** GitHub.com · GitHub Enterprise Server · GitHub Enterprise Cloud (including data residency) · GitLab Cloud · GitLab Self-Managed · Bitbucket Cloud · Bitbucket Data Center · Azure DevOps Services · Azure DevOps Server · Local files/directories
 
@@ -79,7 +79,7 @@ If a port is already in use on your machine, change the number before the colon.
 docker run --rm -p 9091:8091 -p 9090:8090 -e GOLC_RESULTS_PUBLIC_PORT=9090 ghcr.io/sonar-solutions/sonar-golc:latest
 ```
 
-> **Download your reports before stopping the container.** Nothing is kept after it stops, including your settings and tokens. Get the PDF, JSON and CSV reports from the results dashboard first.
+> **Download your reports before stopping the container.** Nothing is kept after it stops, including your settings and tokens. Download the PDF and the CSV from the results dashboard first.
 
 To count **local files/directories**, mount the folder into the container and enter its container path (here `/src`) in the UI:
 
@@ -261,23 +261,23 @@ Which one depends on **Branch** under [Optional settings](#optional-settings):
 
 ## Reports
 
-After each run, GoLC writes all reports to a `Results/` folder next to the binary. Click
-**View results** in the browser to open the interactive dashboard, or open the folder
-directly. The dashboard has two downloads at the top right:
+Click **View results** in the browser to open the interactive dashboard. It has two
+downloads at the top right, and both match what the dashboard shows. If you left something
+out, their totals leave it out too. Otherwise they cover the full scan.
 
-- **Download PDF**: the report, matching what the dashboard shows. If you left something
-  out, the PDF leaves it out too and says so. Otherwise it covers the full scan.
-- **Download full results (.zip)**: everything in the `Results/` folder, including the CSV
-  files and the PDF of the full scan.
+| Download | Contents |
+|----------|----------|
+| **Download PDF** | The report: lines of code per language, the largest repository, repository and branch counts, and a **Top 30 Repositories** table (branch, lines of code, share of the total, and top languages) |
+| **Download CSV** | Every repository, one per row: organization, project, repository, branch, lines of code, blank lines, comments, total lines, and its five largest languages |
+
+In the CSV, **Project** is the project on Azure DevOps and Bitbucket, and the subgroup on
+GitLab. It is empty on GitHub, which has no such level.
 
 Archived and empty repositories are not counted. **See the N not counted** lists them by name.
 
-| Report | Location | Contents |
-|--------|----------|----------|
-| Organisation-wide totals | `Results/GlobalReport.{pdf,json}`, `Results/code_lines_by_language.json` | Lines of code per language, largest repository, total repository and branch counts, and a **Top 30 Repositories** table (branch, LOC, share of total, and each repository's top languages) |
-| Repository summary | `Results/byfile-report/repository_summary.json`, `Results/byfile-report/csv-report/repository_summary.csv` | Every analysed repository with its code lines, blank lines, comments and total lines, plus its largest languages |
-| Per-repository files | `Results/byfile-report/Result_<org>_<repo>_<branch>_byfile.json`, with `.csv` under `csv-report/` and `.pdf` under `pdf-report/` | One row per source file with its line counts |
-| Per-repository languages | `Results/bylanguage-report/Result_<org>_<repo>_<branch>.json` | One row per detected language with its line counts |
+The scan's raw figures are JSON files in the `Results/` folder next to the binary, which the
+dashboard reads: `GlobalReport.json` for the totals, `byfile-report/` for each repository's
+files and `bylanguage-report/` for its languages.
 
 ### Refining the results
 
@@ -292,14 +292,12 @@ languages, each repository's share, the PDF and the CSV all follow.
 - **Folders**: click a repository to see its folders with the code lines of each, then
   switch off the ones to leave out. **Put back** counts a folder again.
 
-**Reset to full scan** counts everything again. The full scan's own reports are never
-overwritten: reports of a changed selection go to `Results/customized/`. They state what was
-left out, so they can be handed to a customer without misleading them. Reports are built
-when you download them, so the first download after a change takes a moment.
+**Reset to full scan** counts everything again.
 
-`repository_summary.csv`/`.json` and `GlobalReport.pdf` list each repository's five largest
-languages. Languages left out of the totals are left out of the CSV and JSON rankings too,
-and struck through in the PDF.
+The downloads are named after what they cover, `full-scan` or `selection`. The PDF of a
+selection states everything that was left out, so it can be handed to a customer without
+misleading them. The CSV lists the repositories you unticked below its totals, marked
+`DESELECTED`, and shows only counted languages.
 
 > A new analysis run clears the selection. To limit a scan *before* it runs, use
 > **Repositories** or **Project key** under [Optional settings](#optional-settings).

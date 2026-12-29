@@ -4,7 +4,6 @@
 package main
 
 import (
-	"archive/zip"
 	"bytes"
 	"compress/zlib"
 	"encoding/json"
@@ -16,19 +15,13 @@ import (
 	"regexp"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/SonarSource-Demos/sonar-golc/pkg/utils"
 )
 
 // pdfText extracts the drawn text strings from a PDF so assertions can check what a
 // reader would actually see, rather than only that a file exists.
-func pdfText(t *testing.T, path string) string {
-	t.Helper()
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("reading %s: %v", path, err)
-	}
+func pdfText(raw []byte) string {
 	var decoded strings.Builder
 	for _, m := range regexp.MustCompile(`(?s)stream\r?\n(.*?)endstream`).FindAllSubmatch(raw, -1) {
 		r, err := zlib.NewReader(bytes.NewReader(m[1]))
@@ -60,9 +53,8 @@ const (
 	repoDrop   = "drop"
 	branchMain = "main"
 
-	reportGlobal           = "global-report.pdf"
-	reportGlobalCustomized = "global-report-customized.pdf"
-	reportSummaryCSV       = "repository-summary.csv"
+	reportPDF = "global-report.pdf"
+	reportCSV = "repository-summary.csv"
 
 	msgApplyDeselection = "applyDeselection: %v"
 )
@@ -96,8 +88,7 @@ func setupResultsFixture(t *testing.T) {
 
 	for _, sub := range []string{
 		"Results/config",
-		"Results/byfile-report/csv-report",
-		"Results/byfile-report/pdf-report",
+		"Results/byfile-report",
 		"Results/bylanguage-report",
 	} {
 		if err := os.MkdirAll(sub, 0755); err != nil {
@@ -137,10 +128,6 @@ func setupResultsFixture(t *testing.T) {
 		"Results": []map[string]any{{"Language": "Java", "CodeLines": 250}},
 	})
 
-	writeJSON("Results/code_lines_by_language.json", []map[string]any{
-		{"Language": "Go", "CodeLines": 1000},
-		{"Language": "Java", "CodeLines": 250},
-	})
 	writeJSON("Results/GlobalReport.json", map[string]any{
 		"Organization":           orgAcme,
 		"TotalLinesOfCode":       "1.25K",
@@ -210,13 +197,6 @@ func TestApplyDeselectionFiltersEveryTotal(t *testing.T) {
 		if strings.TrimSpace(lang.Language) == "Java" && lang.CodeLines != 0 {
 			t.Errorf("Java still present with %d lines after deselecting its only repo", lang.CodeLines)
 		}
-	}
-
-	// Applying a selection must NOT generate reports: that work now happens when a
-	// report is requested, so the user never waits for PDFs they may not download.
-	if _, err := os.Stat(customizedVariant.globalPDFPath()); !os.IsNotExist(err) {
-		t.Errorf("applying a selection should not generate reports, but %s exists (err=%v)",
-			customizedVariant.globalPDFPath(), err)
 	}
 }
 
@@ -388,340 +368,120 @@ func serveReport(t *testing.T, name string) *httptest.ResponseRecorder {
 	return rec
 }
 
-func TestReportGeneratedOnFirstRequest(t *testing.T) {
-	setupResultsFixture(t)
-
-	// Nothing has generated reports yet.
-	if _, err := os.Stat(fullScanVariant.globalPDFPath()); !os.IsNotExist(err) {
-		t.Fatalf("fixture should start without a global PDF (err=%v)", err)
-	}
-
-	rec := serveReport(t, reportGlobal)
+// readReport downloads a report and returns what a reader would see of it.
+func readReport(t *testing.T, name string) string {
+	t.Helper()
+	rec := serveReport(t, name)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200 (body: %s)", rec.Code, rec.Body.String())
+		t.Fatalf("%s: status = %d (body: %s)", name, rec.Code, rec.Body.String())
 	}
-	if rec.Body.Len() == 0 {
-		t.Error("served an empty report")
+	if strings.HasSuffix(name, ".pdf") {
+		return pdfText(rec.Body.Bytes())
 	}
-	// The download name must say which variant this is, since the file gets detached
-	// from the dashboard and shared.
-	if cd := rec.Header().Get("Content-Disposition"); !strings.Contains(cd, "full-scan") {
-		t.Errorf("Content-Disposition = %q, want it to identify the full-scan variant", cd)
-	}
-	if info, err := os.Stat(fullScanVariant.globalPDFPath()); err != nil || info.Size() == 0 {
-		t.Errorf("requesting the report should have generated it (err=%v)", err)
-	}
+	return rec.Body.String()
 }
 
-func TestReportNotRegeneratedWhenAlreadyCurrent(t *testing.T) {
+// The download name must say what the file covers, since it gets detached from the
+// dashboard and shared.
+func TestReportsAreNamedAfterWhatTheyCover(t *testing.T) {
 	setupResultsFixture(t)
-
-	if rec := serveReport(t, reportGlobal); rec.Code != http.StatusOK {
-		t.Fatalf("first request failed: %d", rec.Code)
-	}
-	first, err := os.Stat(fullScanVariant.globalPDFPath())
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// Make a stale rebuild detectable: any regeneration rewrites the file.
-	if err := os.Chtimes(fullScanVariant.globalPDFPath(),
-		first.ModTime().Add(-time.Hour), first.ModTime().Add(-time.Hour)); err != nil {
-		t.Fatal(err)
-	}
-	marker, err := os.Stat(fullScanVariant.globalPDFPath())
-	if err != nil {
-		t.Fatal(err)
+	check := func(scope string) {
+		t.Helper()
+		for name, want := range map[string]string{
+			reportPDF: `attachment; filename="GlobalReport_` + scope + `.pdf"`,
+			reportCSV: `attachment; filename="RepositorySummary_` + scope + `.csv"`,
+		} {
+			rec := serveReport(t, name)
+			if rec.Code != http.StatusOK || rec.Body.Len() == 0 {
+				t.Errorf("%s: status %d with %d bytes", name, rec.Code, rec.Body.Len())
+			}
+			if got := rec.Header().Get("Content-Disposition"); got != want {
+				t.Errorf("%s: Content-Disposition = %q, want %q", name, got, want)
+			}
+		}
 	}
 
-	if rec := serveReport(t, reportGlobal); rec.Code != http.StatusOK {
-		t.Fatalf("second request failed: %d", rec.Code)
-	}
-
-	after, err := os.Stat(fullScanVariant.globalPDFPath())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !after.ModTime().Equal(marker.ModTime()) {
-		t.Error("an unchanged selection should not trigger a rebuild")
-	}
-}
-
-func TestSelectionChangeInvalidatesCachedReport(t *testing.T) {
-	setupResultsFixture(t)
-
-	if rec := serveReport(t, reportGlobal); rec.Code != http.StatusOK {
-		t.Fatalf("first request failed: %d", rec.Code)
-	}
-
-	// The full-scan report must be rebuilt after a selection change too, because its
-	// freshness stamp is not only about the selection — but its *content* must not
-	// change, since it always covers every repository.
+	check("full-scan")
 	if _, err := applyDeselection([]string{keyDrop}); err != nil {
 		t.Fatalf(msgApplyDeselection, err)
 	}
+	check("selection")
+	if _, err := applyDeselection(nil); err != nil {
+		t.Fatalf("applyDeselection(nil): %v", err)
+	}
+	check("full-scan")
+}
 
-	rec := serveReport(t, reportGlobal)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200", rec.Code)
+// A copy left in Results would go stale with the next change of the selection.
+func TestDownloadingLeavesNothingInResults(t *testing.T) {
+	setupResultsFixture(t)
+	list := func() (files []string) {
+		t.Helper()
+		err := filepath.WalkDir(resultsBaseDir, func(path string, _ os.DirEntry, err error) error {
+			files = append(files, path)
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return files
 	}
-	fullScanText := pdfText(t, fullScanVariant.globalPDFPath())
-	if !strings.Contains(fullScanText, rawTotalLOC) {
-		t.Errorf("the full-scan report must still show %s, the total across all repositories", rawTotalLOC)
-	}
-	if strings.Contains(fullScanText, "Deselected Repositories") {
-		t.Error("the full-scan report must not mention deselections — it covers the whole scan")
+	before := list()
+	readReport(t, reportPDF)
+	readReport(t, reportCSV)
+	if after := list(); !reflect.DeepEqual(before, after) {
+		t.Errorf("Results holds %v after the downloads, want %v", after, before)
 	}
 }
 
-func TestCustomizedReportIsSeparateFromOriginal(t *testing.T) {
+func TestReportThatCannotBeBuiltIsAnError(t *testing.T) {
+	setupResultsFixture(t)
+	if err := os.Remove("Results/GlobalReport.json"); err != nil {
+		t.Fatal(err)
+	}
+	rec := serveReport(t, reportPDF)
+	if rec.Code != http.StatusInternalServerError || rec.Header().Get("Content-Disposition") != "" {
+		t.Errorf("status = %d, disposition %q; want 500 and no file", rec.Code, rec.Header().Get("Content-Disposition"))
+	}
+}
+
+func TestReportsFollowTheSelection(t *testing.T) {
 	setupResultsFixture(t)
 
-	if _, err := applyDeselection([]string{keyDrop}); err != nil {
-		t.Fatalf(msgApplyDeselection, err)
-	}
-
-	if rec := serveReport(t, reportGlobal); rec.Code != http.StatusOK {
-		t.Fatalf("full-scan request failed: %d", rec.Code)
-	}
-	rec := serveReport(t, reportGlobalCustomized)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("customized request failed: %d (%s)", rec.Code, rec.Body.String())
-	}
-	if cd := rec.Header().Get("Content-Disposition"); !strings.Contains(cd, "selection") {
-		t.Errorf("Content-Disposition = %q, want it to identify the customized variant", cd)
-	}
-
-	// Two distinct files, so handing over one never destroys the other.
-	if fullScanVariant.globalPDFPath() == customizedVariant.globalPDFPath() {
-		t.Fatal("variants must not share an output path")
-	}
-
-	full := pdfText(t, fullScanVariant.globalPDFPath())
-	custom := pdfText(t, customizedVariant.globalPDFPath())
-
+	full := readReport(t, reportPDF)
 	if !strings.Contains(full, rawTotalLOC) {
 		t.Errorf("full-scan report should show the unfiltered total %s", rawTotalLOC)
 	}
-	if !strings.Contains(custom, filteredTotalLOC) {
-		t.Errorf("customized report should show the filtered total %s", filteredTotalLOC)
-	}
-	if !strings.Contains(custom, "Deselected") || !strings.Contains(custom, repoDrop) {
-		t.Error("customized report must disclose what was excluded")
-	}
-	// The headline stat card must say the number is filtered, so a reader glancing at
-	// the first page cannot mistake it for the whole scan.
-	if !strings.Contains(custom, "Total LOC (filtered)") {
-		t.Error("customized report's headline card must be labelled as filtered")
-	}
-	if strings.Contains(full, "Total LOC (filtered)") {
-		t.Error("full-scan report's headline card must not be labelled as filtered")
-	}
-	// The customized report must also state the unfiltered total for comparison.
-	if !strings.Contains(custom, rawTotalLOC) {
-		t.Errorf("customized report should state the unfiltered total %s", rawTotalLOC)
-	}
-
-	// The customized language totals must not clobber the full-scan ones.
-	if fullScanVariant.languageTotalsPath() == customizedVariant.languageTotalsPath() {
-		t.Error("variants must not share a language-totals path")
-	}
-}
-
-func TestCustomizedReportFallsBackWhenNothingDeselected(t *testing.T) {
-	setupResultsFixture(t)
-
-	// A link left over from a selection that has since been reset must still serve
-	// something sensible rather than 404.
-	rec := serveReport(t, reportGlobalCustomized)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200 (body: %s)", rec.Code, rec.Body.String())
-	}
-	if cd := rec.Header().Get("Content-Disposition"); !strings.Contains(cd, "full-scan") {
-		t.Errorf("Content-Disposition = %q, want the full-scan name when nothing is deselected", cd)
-	}
-}
-
-func TestResetRemovesStaleCustomizedReports(t *testing.T) {
-	setupResultsFixture(t)
-
-	if _, err := applyDeselection([]string{keyDrop}); err != nil {
-		t.Fatalf(msgApplyDeselection, err)
-	}
-	if rec := serveReport(t, reportGlobalCustomized); rec.Code != http.StatusOK {
-		t.Fatalf("customized request failed: %d", rec.Code)
-	}
-	if _, err := os.Stat(customizedVariant.globalPDFPath()); err != nil {
-		t.Fatalf("customized report should exist before the reset: %v", err)
-	}
-
-	if _, err := applyDeselection(nil); err != nil {
-		t.Fatalf("applyDeselection(nil): %v", err)
-	}
-
-	// The customized reports are filtered and understated, sit under ordinary file
-	// names, and the ZIP archives the whole tree — leaving them behind means a reset
-	// user can still hand one over believing it is current.
-	if _, err := os.Stat(customizedReportsDir); !os.IsNotExist(err) {
-		t.Errorf("%s should be removed when the selection is reset (err=%v)", customizedReportsDir, err)
-	}
-}
-
-func TestZipExcludesStaleCustomizedReportsAfterReset(t *testing.T) {
-	setupResultsFixture(t)
-
-	if _, err := applyDeselection([]string{keyDrop}); err != nil {
-		t.Fatalf(msgApplyDeselection, err)
-	}
-	if rec := serveReport(t, reportGlobalCustomized); rec.Code != http.StatusOK {
-		t.Fatalf("customized request failed: %d", rec.Code)
-	}
-	if _, err := applyDeselection(nil); err != nil {
-		t.Fatalf("applyDeselection(nil): %v", err)
-	}
-
-	rec := httptest.NewRecorder()
-	zipResults(rec, httptest.NewRequest(http.MethodGet, "/download", nil))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("zipResults status = %d, want 200", rec.Code)
-	}
-
-	archive, err := zip.NewReader(bytes.NewReader(rec.Body.Bytes()), int64(rec.Body.Len()))
-	if err != nil {
-		t.Fatalf("reading archive: %v", err)
-	}
-	for _, f := range archive.File {
-		if strings.Contains(filepath.ToSlash(f.Name), "/"+utils.CustomizedReportsDirName+"/") {
-			t.Errorf("archive still contains a stale customized report: %s", f.Name)
+	for _, unwanted := range []string{"Total LOC (filtered)", "Deselected"} {
+		if strings.Contains(full, unwanted) {
+			t.Errorf("the full-scan report must not mention %q", unwanted)
 		}
 	}
-}
-
-func TestResetWaitsForInFlightRebuildBeforePurging(t *testing.T) {
-	setupResultsFixture(t)
 
 	if _, err := applyDeselection([]string{keyDrop}); err != nil {
 		t.Fatalf(msgApplyDeselection, err)
 	}
-
-	// Stand in for a background rebuild that is mid-write: hold regenerateMu, and only
-	// create the customized artifact while holding it. A reset that removes the directory
-	// without taking the lock would delete it *before* this write lands, leaving the
-	// understated report on disk — which is the race being guarded against.
-	regenerateMu.Lock()
-
-	resetDone := make(chan error, 1)
-	go func() {
-		_, err := applyDeselection(nil)
-		resetDone <- err
-	}()
-
-	// Give the reset a chance to reach the removal. It must block on the lock rather than
-	// proceed; if the guard is missing it will have already deleted the directory here.
-	time.Sleep(150 * time.Millisecond)
-
-	if err := os.MkdirAll(filepath.Dir(customizedVariant.globalPDFPath()), 0755); err != nil {
-		regenerateMu.Unlock()
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(customizedVariant.globalPDFPath(), []byte("stale filtered report"), 0644); err != nil {
-		regenerateMu.Unlock()
-		t.Fatal(err)
-	}
-
-	regenerateMu.Unlock()
-
-	if err := <-resetDone; err != nil {
-		t.Fatalf("reset failed: %v", err)
-	}
-
-	// The write happened while the lock was held, so the reset's removal must have run
-	// after it and taken it with it.
-	if _, err := os.Stat(customizedReportsDir); !os.IsNotExist(err) {
-		t.Errorf("reset must remove customized reports written by an in-flight rebuild (err=%v)", err)
-	}
-}
-
-func TestSyncReportVariantsConvergesFromInconsistentState(t *testing.T) {
-	setupResultsFixture(t)
-
-	// A customized directory with no selection to justify it — what a crash between
-	// saving an empty selection and deleting the directory would leave behind.
-	if err := os.MkdirAll(filepath.Dir(customizedVariant.globalPDFPath()), 0755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(customizedVariant.globalPDFPath(), []byte("orphaned report"), 0644); err != nil {
-		t.Fatal(err)
-	}
-
-	regenerateMu.Lock()
-	err := syncReportVariantsLocked()
-	regenerateMu.Unlock()
-	if err != nil {
-		t.Fatalf("syncReportVariantsLocked: %v", err)
-	}
-
-	if _, err := os.Stat(customizedReportsDir); !os.IsNotExist(err) {
-		t.Errorf("an orphaned customized directory should be removed (err=%v)", err)
-	}
-	// ...while the full-scan reports are brought up to date.
-	if info, err := os.Stat(fullScanVariant.globalPDFPath()); err != nil || info.Size() == 0 {
-		t.Errorf("full-scan report should have been generated (err=%v)", err)
-	}
-}
-
-func TestSyncReportVariantsKeepsCustomizedWhenSelectionApplies(t *testing.T) {
-	setupResultsFixture(t)
-
-	if _, err := applyDeselection([]string{keyDrop}); err != nil {
-		t.Fatalf(msgApplyDeselection, err)
-	}
-
-	regenerateMu.Lock()
-	err := syncReportVariantsLocked()
-	regenerateMu.Unlock()
-	if err != nil {
-		t.Fatalf("syncReportVariantsLocked: %v", err)
-	}
-
-	for _, path := range []string{
-		fullScanVariant.globalPDFPath(),
-		customizedVariant.globalPDFPath(),
-		customizedVariant.summaryCSVPath(),
-	} {
-		if info, err := os.Stat(path); err != nil || info.Size() == 0 {
-			t.Errorf("expected non-empty %s (err=%v)", path, err)
+	selection := readReport(t, reportPDF)
+	// The headline card says the number is filtered, so a reader glancing at the first page
+	// cannot mistake it for the whole scan, whose total is stated for comparison. What was
+	// left out is disclosed.
+	for _, want := range []string{filteredTotalLOC, rawTotalLOC, "Total LOC (filtered)", "Deselected", repoDrop} {
+		if !strings.Contains(selection, want) {
+			t.Errorf("selection report missing %q", want)
 		}
 	}
-}
-
-func TestNewScanClearsCustomizedReports(t *testing.T) {
-	setupResultsFixture(t)
-
-	if _, err := applyDeselection([]string{keyDrop}); err != nil {
-		t.Fatalf(msgApplyDeselection, err)
-	}
-	if rec := serveReport(t, reportGlobalCustomized); rec.Code != http.StatusOK {
-		t.Fatalf("customized request failed: %d", rec.Code)
-	}
-
-	// What an analysis run does at the end of a scan. Reports describing the previous
-	// scan's selection must not survive it.
-	if err := utils.ClearDeselectedRepos(resultsBaseDir); err != nil {
-		t.Fatalf("ClearDeselectedRepos: %v", err)
-	}
-	if _, err := os.Stat(customizedReportsDir); !os.IsNotExist(err) {
-		t.Errorf("a new scan should remove %s (err=%v)", customizedReportsDir, err)
+	csv := readReport(t, reportCSV)
+	for _, want := range []string{"TOTAL,,,1 repositories,,1200,100,100,1000,", "DESELECTED,acme,,drop,main,300,20,30,250,Java,250"} {
+		if !strings.Contains(csv, want) {
+			t.Errorf("CSV missing %q:\n%s", want, csv)
+		}
 	}
 }
 
 func TestGlobalPDFListsTopRepositories(t *testing.T) {
 	setupResultsFixture(t)
 
-	if rec := serveReport(t, reportGlobal); rec.Code != http.StatusOK {
-		t.Fatalf("request failed: %d", rec.Code)
-	}
-	text := pdfText(t, fullScanVariant.globalPDFPath())
+	text := readReport(t, reportPDF)
 
 	if !strings.Contains(text, "Repositories by Lines of Code") {
 		t.Fatal("global report should list the largest repositories")
@@ -747,72 +507,25 @@ func TestGlobalPDFTopRepositoriesRespectSelection(t *testing.T) {
 	if _, err := applyDeselection([]string{keyDrop}); err != nil {
 		t.Fatalf(msgApplyDeselection, err)
 	}
-	if rec := serveReport(t, reportGlobalCustomized); rec.Code != http.StatusOK {
-		t.Fatalf("customized request failed: %d", rec.Code)
-	}
-
-	custom := pdfText(t, customizedVariant.globalPDFPath())
+	custom := readReport(t, reportPDF)
 	// A report that excludes a repository from its totals must not then rank it among
 	// the largest — that would contradict the very figures on its first page.
 	if !strings.Contains(custom, "Top 1 Repositories") {
-		t.Error("customized report should rank only the repositories it counts")
+		t.Error("the report should rank only the repositories it counts")
 	}
 	if strings.Contains(custom, "Java") {
 		t.Error("the deselected repository's language should not appear in the ranking")
 	}
 
-	// The full scan still ranks both.
-	if rec := serveReport(t, reportGlobal); rec.Code != http.StatusOK {
-		t.Fatalf("full-scan request failed: %d", rec.Code)
-	}
-	if full := pdfText(t, fullScanVariant.globalPDFPath()); !strings.Contains(full, "Top 2 Repositories") {
-		t.Error("the full-scan report should still rank every repository")
-	}
 }
 
-func TestSummaryCSVCarriesLanguagesAndNoSummaryPDFIsOffered(t *testing.T) {
+func TestSummaryCSVCarriesLanguages(t *testing.T) {
 	setupResultsFixture(t)
-
-	// A summary PDF an earlier version left behind is removed as soon as a report is
-	// prepared, even one still current in the cache - so the ZIP cannot hand it on.
-	legacy := filepath.Join(resultsBaseDir, "byfile-report", "pdf-report", "repository_summary.pdf")
-	if err := os.WriteFile(legacy, []byte("%PDF-1.3 legacy"), 0644); err != nil {
-		t.Fatal(err)
-	}
-	if rec := serveReport(t, reportSummaryCSV); rec.Code != http.StatusOK {
-		t.Fatalf("csv request failed: %d", rec.Code)
-	}
-	if rec := serveReport(t, reportSummaryCSV); rec.Code != http.StatusOK { // cached this time
-		t.Fatalf("csv request failed: %d", rec.Code)
-	}
-	if err := os.WriteFile(legacy, []byte("%PDF-1.3 legacy"), 0644); err != nil {
-		t.Fatal(err)
-	}
-	if rec := serveReport(t, reportSummaryCSV); rec.Code != http.StatusOK {
-		t.Fatalf("csv request failed: %d", rec.Code)
-	}
-	if _, err := os.Stat(legacy); !os.IsNotExist(err) {
-		t.Errorf("a legacy summary PDF should be removed even when the reports are cached (err=%v)", err)
-	}
-
-	// The repository summary PDF is gone: its routes answer 404 and nothing writes it.
-	for _, name := range []string{"repository-summary.pdf", "repository-summary-customized.pdf"} {
-		if rec := serveReport(t, name); rec.Code != http.StatusNotFound {
-			t.Errorf("%s: status = %d, want 404", name, rec.Code)
-		}
-	}
-
-	if rec := serveReport(t, reportSummaryCSV); rec.Code != http.StatusOK {
-		t.Fatalf("csv request failed: %d", rec.Code)
-	}
-	csv, err := os.ReadFile(fullScanVariant.summaryCSVPath())
-	if err != nil {
-		t.Fatal(err)
-	}
-	// The CSV carries the top languages in fixed columns so a spreadsheet can pivot on them.
-	for _, want := range []string{"Language 1", "Language 3 Code Lines", ",Go,1000"} {
-		if !strings.Contains(string(csv), want) {
-			t.Errorf("summary CSV missing %q", want)
+	csv := readReport(t, reportCSV)
+	// The top languages have fixed columns so a spreadsheet can pivot on them.
+	for _, want := range []string{"#,Organization,Project,Repository,Branch,", "Language 1", "Language 3 Code Lines", "1,acme,,keep,main,1200,100,100,1000,Go,1000"} {
+		if !strings.Contains(csv, want) {
+			t.Errorf("summary CSV missing %q:\n%s", want, csv)
 		}
 	}
 }
@@ -824,26 +537,13 @@ func TestUnknownReportIs404(t *testing.T) {
 	}
 }
 
-func TestPageLanguagesIgnoreStaleAggregateWhenFiltered(t *testing.T) {
+func TestPageLanguagesFollowTheSelection(t *testing.T) {
 	setupResultsFixture(t)
-
-	// A deliberately wrong aggregate file, as would be left behind by an earlier
-	// unfiltered generation. The page must compute from the per-repository files instead.
-	stale := []map[string]any{{"Language": "Cobol", "CodeLines": 999999}}
-	data, _ := json.Marshal(stale)
-	if err := os.WriteFile(codeLinesLanguageFile, data, 0644); err != nil {
-		t.Fatal(err)
-	}
 
 	if _, err := applyDeselection([]string{keyDrop}); err != nil {
 		t.Fatalf(msgApplyDeselection, err)
 	}
 
-	for _, lang := range snapshot().RawLanguages {
-		if lang.Language == "Cobol" {
-			t.Fatal("page used the stale aggregate file instead of the per-repository results")
-		}
-	}
 	// Java came only from the deselected repository, so it must be gone.
 	for _, lang := range snapshot().RawLanguages {
 		if lang.Language == "Java" {
@@ -852,11 +552,10 @@ func TestPageLanguagesIgnoreStaleAggregateWhenFiltered(t *testing.T) {
 	}
 }
 
-// There is one PDF button. It always asks for the report of what is on the page, which the
-// server answers with the full scan while nothing is left out.
-func TestNavigationOffersOnePDFAndTheZip(t *testing.T) {
+// Both pages offer the same two downloads, of what the page counts.
+func TestNavigationOffersThePDFAndTheCSV(t *testing.T) {
 	setupResultsFixture(t)
-	detail, err := getRepositoryDetailData(repoKeep, branchMain)
+	detail, err := getRepositoryDetailData(keyKeep)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -864,49 +563,85 @@ func TestNavigationOffersOnePDFAndTheZip(t *testing.T) {
 		"results page":    renderTemplate(t, tablePageData("github", nil)),
 		"repository page": renderPage(t, "repository.html", detail),
 	} {
-		if n := strings.Count(out, `href="/reports/`); n != 1 {
-			t.Errorf("%s links to %d reports, want one", name, n)
+		if n := strings.Count(out, `href="/reports/`); n != 2 {
+			t.Errorf("%s links to %d reports, want two", name, n)
 		}
-		for _, want := range []string{`href="/reports/` + reportGlobalCustomized + `"`, "Download PDF", `href="/download"`, "Download full results (.zip)"} {
+		for _, want := range []string{`href="/reports/` + reportPDF + `"`, "Download PDF", `href="/reports/` + reportCSV + `"`, "Download CSV"} {
 			if !strings.Contains(out, want) {
 				t.Errorf("%s missing %q", name, want)
 			}
 		}
-		if strings.Contains(out, "apiButton") {
-			t.Errorf("%s still offers the API reference", name)
+		for _, unwanted := range []string{"apiButton", `href="/download"`, ".zip"} {
+			if strings.Contains(out, unwanted) {
+				t.Errorf("%s still offers %q", name, unwanted)
+			}
 		}
 	}
 }
 
-// The page builds the archive first and then downloads that same one.
-func TestZipIsPreparedThenServed(t *testing.T) {
+// Two projects can each hold a repository of the same name. Each has its own row, page and
+// switches.
+func TestSameNamedRepositoriesAreToldApart(t *testing.T) {
 	setupResultsFixture(t)
-	get := func(target string) *httptest.ResponseRecorder {
-		rec := httptest.NewRecorder()
-		zipResults(rec, httptest.NewRequest(http.MethodGet, target, nil))
-		return rec
+	if err := os.Remove("Results/config/analysis_result_github.json"); err != nil {
+		t.Fatal(err)
 	}
-	if rec := get("/download?prepare=1"); rec.Code != http.StatusNoContent || rec.Body.Len() != 0 {
-		t.Fatalf("prepare: status %d with %d bytes, want 204 and none", rec.Code, rec.Body.Len())
+	write := func(path string, v any) {
+		t.Helper()
+		data, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(resultsBaseDir, path), data, 0644); err != nil {
+			t.Fatal(err)
+		}
 	}
-	built, err := os.Stat(resultsZipFile)
+	projects := map[string]int{"Payments": 200, "Orders": 100}
+	branches := []utils.ProjectBranch{}
+	for project, lines := range projects {
+		branches = append(branches, utils.ProjectBranch{Org: orgAcme, ProjectKey: project, RepoSlug: "api", MainBranch: branchMain})
+		stem := "Result_" + project + "__api__main"
+		write("byfile-report/"+stem+"_byfile.json", map[string]int{"TotalLines": lines, "TotalBlankLines": 0, "TotalComments": 0, "TotalCodeLines": lines})
+		write("bylanguage-report/"+stem+".json", map[string]any{"Results": []map[string]any{
+			{"Language": "Go", "CodeLines": lines - 3}, {"Language": "Java", "CodeLines": 1},
+			{"Language": "Ruby", "CodeLines": 1}, {"Language": "PHP", "CodeLines": 1}}})
+	}
+	write("config/analysis_result_azure.json", utils.AnalysisResult{NumRepositories: 2, ProjectBranches: branches})
+	write("GlobalReport.json", map[string]any{"Organization": orgAcme, "TotalLinesOfCode": "300", "DevOpsPlatform": "azure", "NumberRepos": 2})
+
+	pd, err := loadApplicationData()
 	if err != nil {
 		t.Fatal(err)
 	}
-	rec := get("/download?ready=1")
-	if rec.Code != http.StatusOK || int64(rec.Body.Len()) != built.Size() {
-		t.Errorf("ready: status %d with %d bytes, want 200 and %d", rec.Code, rec.Body.Len(), built.Size())
+	publish(pd)
+	if len(pd.Repositories) != 2 || !pd.NamesOwner() {
+		t.Fatalf("repositories = %+v, want both, with their project", pd.Repositories)
 	}
-	if after, _ := os.Stat(resultsZipFile); !after.ModTime().Equal(built.ModTime()) {
-		t.Error("serving the archive should not build it again")
+	out := renderTemplate(t, pd)
+	for project, lines := range projects {
+		key := utils.DeselectionKey(project, "api", branchMain)
+		// Its name, and the "+1" for the languages the row has no room for.
+		if n := strings.Count(out, `href="/repository/`+key+`"`); n != 2 || !strings.Contains(out, project) {
+			t.Errorf("%d links lead to the repository of %s, want 2", n, project)
+		}
+		detail, err := getRepositoryDetailData(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if detail.TotalCodeLines != lines || detail.Project != project {
+			t.Errorf("%s: page shows %q with %d lines, want %d", project, detail.Project, detail.TotalCodeLines, lines)
+		}
 	}
 
-	// Retrying that download later must not hand out the archive of an older selection.
-	if err := os.WriteFile(resultsZipFile, []byte("old"), 0644); err != nil {
-		t.Fatal(err)
+	// Leaving one out keeps the other.
+	if _, err := applyDeselection([]string{utils.DeselectionKey("Orders", "api", branchMain)}); err != nil {
+		t.Fatalf(msgApplyDeselection, err)
 	}
-	if rec := get("/download?ready=1"); rec.Code != http.StatusOK || rec.Body.String() == "old" {
-		t.Errorf("retry: status %d with %q, want a newly built archive", rec.Code, rec.Body.String())
+	csv := readReport(t, reportCSV)
+	for _, want := range []string{"1,acme,Payments,api,main,200,", "DESELECTED,acme,Orders,api,main,100,"} {
+		if !strings.Contains(csv, want) {
+			t.Errorf("CSV missing %q:\n%s", want, csv)
+		}
 	}
 }
 

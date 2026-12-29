@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 )
 
 // resultsDirName is the results tree the reports have always read from, relative to the
@@ -30,9 +31,13 @@ type PlatformSpec struct {
 	// "bitbucketdc" versus "bitbucket_dc" mismatch.
 	Name string
 
-	// firstPart derives the leading component of a result file name. GitHub and GitLab
-	// group by organization; Azure and Bitbucket group by project key.
+	// firstPart derives the leading component of a result file name: the organization on
+	// GitHub, the group on GitLab, and the project on Azure and Bitbucket.
 	firstPart func(ProjectBranch) string
+
+	// project names what the repository is grouped under inside its organization. Nil for
+	// platforms without such a level.
+	project func(ProjectBranch) string
 
 	// singleComponent marks the `file` platform, whose results are named
 	// Result_<Repo>.json with no organization or branch.
@@ -45,12 +50,43 @@ type PlatformSpec struct {
 // randomly and the reports could then describe a different platform than the page.
 var platformSpecs = []PlatformSpec{
 	{Name: "github", firstPart: func(b ProjectBranch) string { return b.Org }},
-	{Name: "gitlab", firstPart: func(b ProjectBranch) string { return b.Org }},
-	{Name: "bitbucket", firstPart: projectKeyOrOrg},
-	{Name: "bitbucket_dc", firstPart: projectKeyOrOrg},
-	{Name: "azure", firstPart: projectKeyOrRepo},
+	{Name: "gitlab", firstPart: gitLabGroupOf, project: gitLabSubgroup},
+	{Name: "bitbucket", firstPart: projectKeyOrOrg, project: projectKey},
+	{Name: "bitbucket_dc", firstPart: projectKeyOrOrg, project: projectKey},
+	{Name: "azure", firstPart: projectKeyOrRepo, project: projectKey},
 	{Name: "file", firstPart: func(b ProjectBranch) string { return b.RepoSlug }, singleComponent: true},
 }
+
+// GitLabGroup returns the group that directly holds a GitLab project, subgroups included,
+// from the project's full path: "acme/backend/api" is in "acme/backend". It falls back to
+// org, the group that was scanned, when the path is not known.
+//
+// Result files are named after it rather than after the scanned group. Two subgroups can
+// each hold a project of the same name, and under the scanned group's name the second one
+// would overwrite the first one's results.
+func GitLabGroup(org, namespace string) string {
+	if i := strings.LastIndex(namespace, "/"); i > 0 {
+		return namespace[:i]
+	}
+	return org
+}
+
+func gitLabGroupOf(b ProjectBranch) string { return GitLabGroup(b.Org, b.Namespace) }
+
+// gitLabSubgroup is the path below the scanned group: "backend" for "acme/backend/api"
+// found in "acme". Empty when the project is directly in that group.
+func gitLabSubgroup(b ProjectBranch) string {
+	group, inside := gitLabGroupOf(b), b.Org+"/"
+	if strings.EqualFold(group, b.Org) {
+		return ""
+	}
+	if len(group) > len(inside) && strings.EqualFold(group[:len(inside)], inside) {
+		return group[len(inside):]
+	}
+	return group
+}
+
+func projectKey(b ProjectBranch) string { return b.ProjectKey }
 
 // projectKeyOrOrg is the Bitbucket rule: group by project key, falling back to the
 // organization. The fallback matters because an empty first component produces a file name
@@ -87,12 +123,21 @@ func (p PlatformSpec) InventoryPath(baseResultsDir string) string {
 }
 
 // FirstPart returns the leading component of this repository's result file name — the
-// organization for GitHub and GitLab, the project key for Azure and Bitbucket.
+// organization for GitHub, the group for GitLab, the project for Azure and Bitbucket.
 func (p PlatformSpec) FirstPart(b ProjectBranch) string {
 	if p.firstPart == nil {
 		return b.Org
 	}
 	return p.firstPart(b)
+}
+
+// Project returns what the repository is grouped under inside its organization: the project
+// on Azure and Bitbucket, the subgroup on GitLab, empty otherwise.
+func (p PlatformSpec) Project(b ProjectBranch) string {
+	if p.project == nil {
+		return ""
+	}
+	return p.project(b)
 }
 
 // resultStem returns the result file name without its extension or role suffix.
@@ -134,22 +179,24 @@ func DetectPlatform(baseResultsDir string) (PlatformSpec, []byte, error) {
 	return PlatformSpec{}, nil, fmt.Errorf("no analysis result file found for any supported platform")
 }
 
-// PreferredBranches collapses an inventory to one entry per repository, preferring a
-// main/master/default branch. An all-branches scan records several entries per repository,
-// and the summaries report one row each.
+// PreferredBranches collapses an inventory to one entry per repository, in inventory order,
+// preferring a main/master/default branch. When no branch is a recognised main branch, the
+// first one encountered wins.
 //
-// When no branch is a recognised main branch, the first one encountered wins. That is
-// arbitrary but it is the long-standing behaviour, and changing which branch's line counts
-// get reported is not something a repository-layout refactor should do quietly.
-//
-// The original spelling nested this inside a second, wider condition. The two were
-// equivalent — the inner test is implied by the outer one in all eight combinations, so it
-// never changed the outcome — and flattening it to the outer test alone is what this is.
-func PreferredBranches(branches []ProjectBranch) map[string]ProjectBranch {
-	preferred := make(map[string]ProjectBranch, len(branches))
+// A repository is identified by the project or group it is in as well as by its name: two
+// projects can each hold an "api", and both have to be reported.
+func (p PlatformSpec) PreferredBranches(branches []ProjectBranch) []ProjectBranch {
+	type identity struct{ owner, name string }
+	preferred := make([]ProjectBranch, 0, len(branches))
+	position := make(map[identity]int, len(branches))
 	for _, branch := range branches {
-		if _, seen := preferred[branch.RepoSlug]; !seen || isMainBranch(branch.MainBranch) {
-			preferred[branch.RepoSlug] = branch
+		id := identity{p.FirstPart(branch), branch.RepoSlug}
+		at, seen := position[id]
+		if !seen {
+			position[id] = len(preferred)
+			preferred = append(preferred, branch)
+		} else if isMainBranch(branch.MainBranch) {
+			preferred[at] = branch
 		}
 	}
 	return preferred
@@ -178,7 +225,7 @@ func ReadRepositoryDataWith(baseResultsDir string, excluded LanguageExclusion) (
 	}
 
 	var repositories []RepositoryData
-	for _, branch := range PreferredBranches(analysis.ProjectBranches) {
+	for _, branch := range spec.PreferredBranches(analysis.ProjectBranches) {
 		repo, ok := readRepository(baseResultsDir, spec, branch, excluded)
 		if !ok {
 			continue
@@ -187,7 +234,7 @@ func ReadRepositoryDataWith(baseResultsDir string, excluded LanguageExclusion) (
 	}
 
 	// Largest first, ties broken by key. The tiebreak matters: sort.Slice gives no
-	// ordering guarantee for equal elements and the input arrives from a map, so
+	// ordering guarantee for equal elements, so
 	// repositories with the same size — commonly several at zero — could be ordered
 	// differently between runs, Go versions or callers. That turns every report diff into
 	// noise and makes row numbers move for no reason.
@@ -320,6 +367,8 @@ func readRepository(baseResultsDir string, spec PlatformSpec, branch ProjectBran
 		Key:           key,
 		Repository:    branch.RepoSlug,
 		Org:           org,
+		Organization:  branch.Org,
+		Project:       spec.Project(branch),
 		Branch:        branch.MainBranch,
 		Lines:         report.TotalLines,
 		BlankLines:    report.TotalBlankLines,

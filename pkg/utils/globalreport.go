@@ -3,6 +3,7 @@ package utils
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -107,74 +108,29 @@ func getCountedCodeLines(languages []LanguageData, excluded LanguageExclusion) i
 	return total
 }
 
-// GlobalReportOptions selects which repositories a global report covers and where it
-// is written, so the same generator can produce both the full-scan report and a report
-// reflecting the user's current selection without either overwriting the other.
-type GlobalReportOptions struct {
-	// Deselected repositories to leave out of every total. Empty means the full scan.
+// ReportSelection is what a report covers. The zero value is the full scan: every
+// repository, counted under the languages SonarQube counts by default.
+type ReportSelection struct {
+	// Deselected repositories to leave out of every total.
 	Deselected []DeselectedRepo
-	// Excluded languages to leave out of every total. The zero value is the default set.
+	// Excluded languages and folders to leave out of every total.
 	Excluded LanguageExclusion
-	// PDFPath is where the PDF is written. Empty means Results/GlobalReport.pdf.
-	PDFPath string
-	// LanguageTotalsPath is where the per-language totals JSON is written. Empty means
-	// Results/code_lines_by_language.json. A variant report passes its own path so it
-	// does not clobber the full-scan totals the dashboard reads.
-	LanguageTotalsPath string
 }
 
-// CreateGlobalReport builds the full-scan global report, applying any selection
-// persisted under directory. Kept for existing callers (an analysis run); use
-// CreateGlobalReportWith to control the selection and output paths explicitly.
-func CreateGlobalReport(directory string) error {
-	return CreateGlobalReportWith(directory, GlobalReportOptions{
-		Deselected: LoadDeselectedRepos(directory),
-		Excluded:   LoadLanguageExclusion(directory),
-	})
-}
-
-// CreateGlobalReportWith builds a global report for an explicit selection and output
-// location. Every total, the language breakdown and the headline figures are derived
-// from opts.Deselected, so passing an empty selection always reproduces the full scan.
-func CreateGlobalReportWith(directory string, opts GlobalReportOptions) error {
-
-	//directory := "Results"
-	loggers := NewLogger()
-
-	if opts.PDFPath == "" {
-		opts.PDFPath = filepath.Join("Results", "GlobalReport.pdf")
-	}
-	if opts.LanguageTotalsPath == "" {
-		opts.LanguageTotalsPath = filepath.Join("Results", "code_lines_by_language.json")
-	}
-
-	deselected := opts.Deselected
+// WriteGlobalReport writes the PDF report of the results under directory. Every total, the
+// language breakdown and the headline figures are derived from the selection.
+func WriteGlobalReport(w io.Writer, directory string, selection ReportSelection) error {
+	deselected := selection.Deselected
 	deselectedSet := DeselectionKeys(deselected)
 
-	totals, repoTotals, err := collectResultTotals(directory, deselectedSet, opts.Excluded)
+	totals, repoTotals, err := collectResultTotals(directory, deselectedSet, selection.Excluded)
 	if err != nil {
-		loggers.Errorf("❌ Error reading files : %v", err)
-		return err
-	}
-
-	// Persist the language totals and keep marshaled bytes for later
-	outputData, err := writeLanguageTotalsJSON(totals, opts.LanguageTotalsPath)
-	if err != nil {
-		loggers.Errorf("❌ Error creating output JSON file : %v", err)
-		return err
+		return fmt.Errorf("cannot read the result files: %w", err)
 	}
 
 	// Reading data from the GlobalReport JSON file
-	ginfo, err := readGlobalInfoFromFile("Results/GlobalReport.json")
+	ginfo, err := readGlobalInfoFromFile(filepath.Join(directory, "GlobalReport.json"))
 	if err != nil {
-		return err
-	}
-
-	// JSON data decoding
-	var languages []LanguageData
-	err = json.Unmarshal(outputData, &languages)
-	if err != nil {
-		loggers.Errorf("❌ Error decoding JSON data : %v", err)
 		return err
 	}
 
@@ -182,18 +138,17 @@ func CreateGlobalReportWith(directory string, opts GlobalReportOptions) error {
 	// the headline figures must be re-derived from the repositories that survived the
 	// deselection. With an empty set this reproduces the scanned values.
 	rawTotalLOC := ginfo.TotalLinesOfCode
-	if !opts.Excluded.Matches(ginfo.ExcludedLanguages) {
+	if !selection.Excluded.Matches(ginfo.ExcludedLanguages) {
 		// GlobalReport.json was counted under another language selection - the defaults,
 		// or an older version's - so the whole-scan figure is recounted under this one.
-		_, allRepoTotals, err := collectResultTotals(directory, nil, opts.Excluded)
+		_, allRepoTotals, err := collectResultTotals(directory, nil, selection.Excluded)
 		if err != nil {
-			loggers.Errorf("❌ Error reading files : %v", err)
-			return err
+			return fmt.Errorf("cannot read the result files: %w", err)
 		}
 		rawTotalLOC = FormatCodeLines(float64(repoTotalsSum(allRepoTotals)))
 	}
-	languages = withCountedLines(languages, repoTotals)
-	ginfo = AdjustGlobalInfo(ginfo, languages, repoTotals, len(deselected), opts.Excluded)
+	languages := withCountedLines(rankedLanguages(totals), repoTotals)
+	ginfo = AdjustGlobalInfo(ginfo, languages, repoTotals, len(deselected), selection.Excluded)
 
 	// Repositories the analysis phase could not complete (clone timeout/failure or
 	// counting error). Surfaced in the PDF so a large scan that skips a few problem
@@ -205,7 +160,7 @@ func CreateGlobalReportWith(directory string, opts GlobalReportOptions) error {
 	scanSummary := LoadScanSummary(directory)
 
 	// Create a PDF
-	if err := renderGlobalPDF(globalPDFContent{
+	return renderGlobalPDF(w, globalPDFContent{
 		Languages:    languages,
 		Info:         ginfo,
 		SkippedRepos: skippedRepos,
@@ -213,14 +168,8 @@ func CreateGlobalReportWith(directory string, opts GlobalReportOptions) error {
 		Deselected:   deselected,
 		RawTotalLOC:  rawTotalLOC,
 		RepoTotals:   repoTotals,
-		Excluded:     opts.Excluded,
-		OutputPath:   opts.PDFPath,
-	}); err != nil {
-		return err
-	}
-
-	loggers.Infof("✅ Global PDF report exported to %s", opts.PDFPath)
-	return nil
+		Excluded:     selection.Excluded,
+	})
 }
 
 // RepoTotal is one repository's contribution to the global totals, as recovered
@@ -260,10 +209,7 @@ func repoTotalsSum(repoTotals []RepoTotal) int {
 // selection. Pass nil to cover the full scan. The per-language totals always list every
 // language, so a caller can still show what an excluded one amounts to.
 //
-// Exported so the results page can compute its language breakdown in memory instead of
-// reading the generated code_lines_by_language.json. Since the reports are now written
-// on demand, that file is not necessarily current, and a page that read it could show a
-// language chart describing a different repository set than its own table.
+// Exported so the results page computes its language breakdown from the same pass.
 func CollectResultTotals(directory string, deselected DeselectionSet, excluded LanguageExclusion) (map[string]int, []RepoTotal, error) {
 	return collectResultTotals(directory, deselected, excluded)
 }
@@ -358,8 +304,8 @@ func AdjustGlobalInfo(ginfo Globalinfo, languages []LanguageData, repoTotals []R
 	return ginfo
 }
 
-// ParseResultFileName parses a `Result_<Org>__<Repo>__<Branch>.json` (or matching
-// PDF output name with optional `_byfile` suffix) and returns the components.
+// ParseResultFileName parses a `Result_<Org>__<Repo>__<Branch>.json` name, with or without
+// its `_byfile` suffix, and returns the components.
 // The double-underscore field separator keeps single `_` free to appear inside
 // any component (GitLab group names, repo slugs, branch names like feat_xyz), so
 // all three fields are recovered unambiguously by a fixed-N split. Returns
@@ -371,10 +317,7 @@ func ParseResultFileName(name string) (org, repo, branch string, ok bool) {
 		return "", "", "", false
 	}
 	base := strings.TrimPrefix(name, "Result_")
-	for _, suffix := range []string{".json", ".pdf"} {
-		base = strings.TrimSuffix(base, suffix)
-	}
-	base = strings.TrimSuffix(base, "_byfile")
+	base = strings.TrimSuffix(strings.TrimSuffix(base, ".json"), "_byfile")
 	parts := strings.SplitN(base, "__", 3)
 	if len(parts) != 3 {
 		return "", "", "", false
@@ -434,39 +377,20 @@ func accumulateLanguageTotalsFromFile(path string, totals, counted map[string]in
 	return fileLOC, RankLanguageChips(shares, TopLanguagesShown, excluded), nil
 }
 
-// writeLanguageTotalsJSON writes the per-language totals to outputFile and returns the
-// serialized bytes.
-func writeLanguageTotalsJSON(totals map[string]int, outputFile string) ([]byte, error) {
-	loggers := NewLogger()
-	var resultats []LanguageData1
+// rankedLanguages lists the per-language totals, largest first and by name where they tie,
+// so the same results always give the same report.
+func rankedLanguages(totals map[string]int) []LanguageData {
+	languages := make([]LanguageData, 0, len(totals))
 	for lang, total := range totals {
-		resultats = append(resultats, LanguageData1{
-			Language:  lang,
-			CodeLines: total,
-		})
+		languages = append(languages, LanguageData{Language: lang, CodeLines: total})
 	}
-	// Sorted rather than left in Go's randomized map order, so regenerating from the
-	// same result files always produces the same file. Without this, clearing a
-	// selection and rebuilding would reshuffle the language list, making a real
-	// difference impossible to spot in a diff.
-	sort.Slice(resultats, func(i, j int) bool {
-		if resultats[i].CodeLines != resultats[j].CodeLines {
-			return resultats[i].CodeLines > resultats[j].CodeLines
+	sort.Slice(languages, func(i, j int) bool {
+		if languages[i].CodeLines != languages[j].CodeLines {
+			return languages[i].CodeLines > languages[j].CodeLines
 		}
-		return resultats[i].Language < resultats[j].Language
+		return languages[i].Language < languages[j].Language
 	})
-	outputData, err := json.MarshalIndent(resultats, "", "  ")
-	if err != nil {
-		return nil, err
-	}
-	if err := os.MkdirAll(filepath.Dir(outputFile), 0755); err != nil {
-		return nil, err
-	}
-	if err := os.WriteFile(outputFile, outputData, 0644); err != nil {
-		return nil, err
-	}
-	loggers.Infof("✅ Results analysis recorded in %s", outputFile)
-	return outputData, nil
+	return languages
 }
 
 // readGlobalInfoFromFile reads Results/GlobalReport.json into Globalinfo.
@@ -775,8 +699,7 @@ func renderSkippedReposSection(pdf *gofpdf.Fpdf, tr func(string) string, skipped
 
 // TopRepositoriesShown is how many of the largest repositories the global report lists.
 // Enough to show where the lines of code actually are in a large organization, without
-// turning the report into a full repository inventory — repository_summary.* already
-// carries every repository.
+// turning the report into a full repository inventory — the CSV carries every repository.
 const TopRepositoriesShown = 30
 
 // RankTopRepositories returns the largest repositories by code lines, biggest first,
@@ -805,7 +728,7 @@ func RankTopRepositories(repoTotals []RepoTotal, limit int) []RepoTotal {
 // renderTopRepositoriesSection appends a table of the largest repositories by code lines.
 //
 // It reflects whatever selection the report was generated with, because repoTotals comes
-// from the same filtered walk as every other figure — so the customized report ranks only
+// from the same filtered walk as every other figure — so a report of a selection ranks only
 // the repositories it counts.
 func renderTopRepositoriesSection(pdf *gofpdf.Fpdf, tr func(string) string, repoTotals []RepoTotal,
 	totalLOC int, marginL, contentW float64) {
@@ -1107,7 +1030,7 @@ func renderDeselectedReposSection(pdf *gofpdf.Fpdf, tr func(string) string, dese
 	pdf.SetTextColor(0, 0, 0)
 }
 
-// renderGlobalPDF generates the GlobalReport.pdf from languages and global info.
+// renderGlobalPDF writes the PDF report from languages and global info.
 // deselected lists repositories the user removed from the totals on the results
 // page, and rawTotalLOC is the unfiltered total shown alongside them for comparison.
 // globalPDFContent is everything the global report renders. Grouped into a struct rather
@@ -1126,20 +1049,16 @@ type globalPDFContent struct {
 	// every other figure in the report.
 	RepoTotals []RepoTotal
 	// Excluded is the language selection every figure in the report was counted under.
-	Excluded   LanguageExclusion
-	OutputPath string
+	Excluded LanguageExclusion
 }
 
-func renderGlobalPDF(content globalPDFContent) error {
+func renderGlobalPDF(w io.Writer, content globalPDFContent) error {
 	languages := content.Languages
 	ginfo := content.Info
 	skippedRepos := content.SkippedRepos
 	summary := content.ScanSummary
 	deselected := content.Deselected
 	rawTotalLOC := content.RawTotalLOC
-	outputPath := content.OutputPath
-
-	loggers := NewLogger()
 
 	languages, maxLOC := prepareLanguagesForPDF(languages, content.Excluded)
 
@@ -1320,13 +1239,5 @@ func renderGlobalPDF(content globalPDFContent) error {
 	renderRepoLanguageExclusionsSection(pdf, tr, content.Excluded, content.RepoTotals, marginL, contentW)
 	renderFoldersLeftOutSection(pdf, tr, content.Excluded, content.RepoTotals, marginL, contentW)
 
-	if err := os.MkdirAll(filepath.Dir(outputPath), 0755); err != nil {
-		loggers.Errorf("Error creating PDF output directory: %v", err)
-		return err
-	}
-	if err := pdf.OutputFileAndClose(outputPath); err != nil {
-		loggers.Errorf("Error saving PDF file: %v", err)
-		return err
-	}
-	return nil
+	return pdf.Output(w)
 }

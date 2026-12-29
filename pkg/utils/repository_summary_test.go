@@ -1,6 +1,8 @@
 package utils
 
 import (
+	"bytes"
+	"encoding/csv"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -129,64 +131,6 @@ func TestGetFirstPartForPlatform(t *testing.T) {
 	}
 }
 
-func TestCalculateTotals(t *testing.T) {
-	repositories := []RepositoryData{
-		{
-			Lines:      100,
-			BlankLines: 10,
-			Comments:   20,
-			CodeLines:  70,
-		},
-		{
-			Lines:      200,
-			BlankLines: 15,
-			Comments:   25,
-			CodeLines:  160,
-		},
-	}
-
-	totalLines, totalBlankLines, totalComments, totalCodeLines := calculateTotals(repositories)
-
-	expectedTotalLines := 300
-	expectedTotalBlankLines := 25
-	expectedTotalComments := 45
-	expectedTotalCodeLines := 230
-
-	if totalLines != expectedTotalLines {
-		t.Errorf("calculateTotals() totalLines = %d, want %d", totalLines, expectedTotalLines)
-	}
-	if totalBlankLines != expectedTotalBlankLines {
-		t.Errorf("calculateTotals() totalBlankLines = %d, want %d", totalBlankLines, expectedTotalBlankLines)
-	}
-	if totalComments != expectedTotalComments {
-		t.Errorf("calculateTotals() totalComments = %d, want %d", totalComments, expectedTotalComments)
-	}
-	if totalCodeLines != expectedTotalCodeLines {
-		t.Errorf("calculateTotals() totalCodeLines = %d, want %d", totalCodeLines, expectedTotalCodeLines)
-	}
-}
-
-func TestCreateReportFilePaths(t *testing.T) {
-	directory := "/test/directory"
-
-	csvPath, jsonPath := createReportFilePaths(directory)
-
-	// Built with filepath.Join rather than written as literals because the function
-	// under test joins with the OS separator: hard-coded forward slashes assert Unix
-	// output and fail on Windows, where the same correct result comes back with
-	// backslashes. Joining here keeps the assertion about the layout - which
-	// directories, nested how - which is the part that is actually specified.
-	expectedCsvPath := filepath.Join(directory, "byfile-report", "csv-report")
-	expectedJsonPath := filepath.Join(directory, "byfile-report")
-
-	if csvPath != expectedCsvPath {
-		t.Errorf("createReportFilePaths() csvPath = %q, want %q", csvPath, expectedCsvPath)
-	}
-	if jsonPath != expectedJsonPath {
-		t.Errorf("createReportFilePaths() jsonPath = %q, want %q", jsonPath, expectedJsonPath)
-	}
-}
-
 func TestDetectPlatformAndReadAnalysis(t *testing.T) {
 	_, cleanup := setupTestEnvironment(t, "test_analysis_*")
 	defer cleanup()
@@ -224,234 +168,6 @@ func TestDetectPlatformAndReadAnalysis(t *testing.T) {
 		if err == nil {
 			t.Error("detectPlatformAndReadAnalysis() error = nil, want error when no files exist")
 		}
-	})
-}
-
-func TestGenerateRepositoryCSVReport(t *testing.T) {
-	tempDir, cleanup := setupTestEnvironment(t, "test_csv_*")
-	defer cleanup()
-
-	// Create test data
-	summary := &RepositorySummaryReport{
-		TotalRepositories: 2,
-		TotalLines:        300,
-		TotalBlankLines:   25,
-		TotalComments:     45,
-		TotalCodeLines:    230,
-		Repositories: []RepositoryData{
-			{
-				Number:     1,
-				Repository: "repo1",
-				Branch:     "main",
-				Lines:      100,
-				BlankLines: 10,
-				Comments:   20,
-				CodeLines:  70,
-			},
-			{
-				Number:     2,
-				Repository: "repo2",
-				Branch:     "master",
-				Lines:      200,
-				BlankLines: 15,
-				Comments:   25,
-				CodeLines:  160,
-			},
-		},
-	}
-
-	// Test CSV generation
-	err := generateRepositoryCSVReport(summary, tempDir)
-	if err != nil {
-		t.Errorf("generateRepositoryCSVReport() error = %v, want nil", err)
-	}
-
-	// Verify file was created
-	csvFile := filepath.Join(tempDir, "repository_summary.csv")
-	if _, err := os.Stat(csvFile); os.IsNotExist(err) {
-		t.Error("generateRepositoryCSVReport() did not create CSV file")
-	}
-
-	// Read and verify file contents
-	content, err := os.ReadFile(csvFile)
-	if err != nil {
-		t.Fatalf("Failed to read generated CSV file: %v", err)
-	}
-
-	// Check that the file contains expected data. The top-language columns are appended
-	// after the original ones, so existing column positions are unchanged and the rows
-	// simply gain empty trailing fields when no language data is available.
-	contentStr := string(content)
-	languagePadding := strings.Repeat(",", TopLanguagesShown*2)
-	expectedStrings := []string{
-		"#,Repository,Branch,Lines,Blank Lines,Comments,Code Lines,Language 1,Language 1 Code Lines," +
-			"Language 2,Language 2 Code Lines,Language 3,Language 3 Code Lines," +
-			"Language 4,Language 4 Code Lines,Language 5,Language 5 Code Lines",
-		"1,repo1,main,100,10,20,70" + languagePadding,
-		"2,repo2,master,200,15,25,160" + languagePadding,
-		"TOTAL,2 repositories,,300,25,45,230",
-	}
-
-	for _, expected := range expectedStrings {
-		if !containsLine(contentStr, expected) {
-			t.Errorf("generateRepositoryCSVReport() CSV does not contain expected line: %s", expected)
-		}
-	}
-}
-
-func TestGenerateRepositoryJSONReport(t *testing.T) {
-	tempDir, cleanup := setupTestEnvironment(t, "test_json_*")
-	defer cleanup()
-
-	// Create test data
-	summary := &RepositorySummaryReport{
-		TotalRepositories: 1,
-		TotalLines:        100,
-		TotalBlankLines:   10,
-		TotalComments:     20,
-		TotalCodeLines:    70,
-		Repositories: []RepositoryData{
-			{
-				Number:     1,
-				Repository: testRepoName,
-				Branch:     "main",
-				Lines:      100,
-				BlankLines: 10,
-				Comments:   20,
-				CodeLines:  70,
-			},
-		},
-	}
-
-	// Test JSON generation
-	err := generateRepositoryJSONReport(summary, tempDir)
-	if err != nil {
-		t.Errorf("generateRepositoryJSONReport() error = %v, want nil", err)
-	}
-
-	// Verify file was created
-	jsonFile := filepath.Join(tempDir, "repository_summary.json")
-	if _, err := os.Stat(jsonFile); os.IsNotExist(err) {
-		t.Error("generateRepositoryJSONReport() did not create JSON file")
-	}
-
-	// Read and verify file contents
-	content, err := os.ReadFile(jsonFile)
-	if err != nil {
-		t.Fatalf("Failed to read generated JSON file: %v", err)
-	}
-
-	// Parse JSON to verify structure
-	var parsedSummary RepositorySummaryReport
-	err = json.Unmarshal(content, &parsedSummary)
-	if err != nil {
-		t.Errorf("generateRepositoryJSONReport() generated invalid JSON: %v", err)
-	}
-
-	// Verify data integrity
-	if parsedSummary.TotalRepositories != summary.TotalRepositories {
-		t.Errorf("generateRepositoryJSONReport() TotalRepositories = %d, want %d", parsedSummary.TotalRepositories, summary.TotalRepositories)
-	}
-	if len(parsedSummary.Repositories) != len(summary.Repositories) {
-		t.Errorf("generateRepositoryJSONReport() repository count = %d, want %d", len(parsedSummary.Repositories), len(summary.Repositories))
-	}
-}
-func TestGenerateRepositorySummaryReportsNoAnalysisFiles(t *testing.T) {
-	tempDir, cleanup := setupTestEnvironment(t, "test_no_analysis_*")
-	defer cleanup()
-
-	createTestDirectories(t, []string{"Logs"})
-
-	// Test with no analysis files (should skip gracefully)
-	err := GenerateRepositorySummaryReports(tempDir)
-	if err != nil {
-		t.Errorf("GenerateRepositorySummaryReports() error = %v, want nil (should skip gracefully)", err)
-	}
-}
-
-func TestGenerateRepositorySummaryReportsWithAnalysisFiles(t *testing.T) {
-	tempDir, cleanup := setupTestEnvironment(t, "test_with_analysis_*")
-	defer cleanup()
-
-	// Create necessary directory structure
-	dirs := []string{
-		"Logs",
-		resultsConfigDir,
-		resultsFileReportDir,
-		"byfile-report/csv-report",
-		"byfile-report/pdf-report",
-	}
-	createTestDirectories(t, dirs)
-
-	// Create analysis result file
-	analysisData := createTestAnalysisData()
-	analysisJSON, _ := json.Marshal(analysisData)
-	err := os.WriteFile(analysisResultGitHubFilePath, analysisJSON, 0644)
-	if err != nil {
-		t.Fatalf(errFailedToCreateAnalysisFile, err)
-	}
-
-	// Create byfile report
-	byfileData := createTestByfileData()
-	byfileJSON, _ := json.Marshal(byfileData)
-	err = os.WriteFile("Results/byfile-report/Result_test-org__test-repo__main_byfile.json", byfileJSON, 0644)
-	if err != nil {
-		t.Fatalf("Failed to create byfile report: %v", err)
-	}
-
-	// Test with analysis files and byfile reports
-	err = GenerateRepositorySummaryReports(tempDir)
-	if err != nil {
-		t.Errorf("GenerateRepositorySummaryReports() error = %v, want nil", err)
-	}
-
-	// Verify that reports were created
-	csvFile := filepath.Join(tempDir, "byfile-report/csv-report/repository_summary.csv")
-	jsonFile := filepath.Join(tempDir, "byfile-report/repository_summary.json")
-
-	files := []string{csvFile, jsonFile}
-	for _, file := range files {
-		if _, err := os.Stat(file); os.IsNotExist(err) {
-			t.Errorf("Expected report file was not created: %s", file)
-		}
-	}
-	// No summary PDF any more: the CSV and JSON carry the same table.
-	if _, err := os.Stat(legacySummaryPDFPath(tempDir)); !os.IsNotExist(err) {
-		t.Errorf("a repository summary PDF should no longer be generated (err=%v)", err)
-	}
-}
-
-func TestGenerateReportWithErrorHandling(t *testing.T) {
-	// Create a temporary directory for test files
-	tempDir, err := os.MkdirTemp("", "test_error_handling_*")
-	if err != nil {
-		t.Fatalf(errFailedToCreateTempDir, err)
-	}
-	defer os.RemoveAll(tempDir)
-
-	// Change to temp directory to ensure logger works
-	originalWd, _ := os.Getwd()
-	defer os.Chdir(originalWd)
-	os.Chdir(tempDir)
-
-	// Create Logs directory
-	err = os.MkdirAll("Logs", 0755)
-	if err != nil {
-		t.Fatalf("Failed to create Logs dir: %v", err)
-	}
-
-	t.Run("Success case", func(t *testing.T) {
-		generateReportWithErrorHandling("Test", "/tmp/test.txt", func() error {
-			return nil
-		})
-		// Test passes if no panic occurs
-	})
-
-	t.Run("Error case", func(t *testing.T) {
-		generateReportWithErrorHandling("Test", "/tmp/test.txt", func() error {
-			return os.ErrNotExist
-		})
-		// Test passes if no panic occurs
 	})
 }
 
@@ -689,7 +405,7 @@ func TestAdvancedPlatformDetection(t *testing.T) {
 
 // Additional integration tests to improve coverage
 func TestIntegrationCoverageImprovements(t *testing.T) {
-	tempDir, cleanup := setupTestEnvironment(t, "test_integration_*")
+	_, cleanup := setupTestEnvironment(t, "test_integration_*")
 	defer cleanup()
 
 	createTestDirectories(t, []string{"Logs", resultsConfigDir, resultsFileReportDir})
@@ -728,101 +444,141 @@ func TestIntegrationCoverageImprovements(t *testing.T) {
 			createTestDirectories(t, []string{resultsConfigDir})
 		}
 	})
-
-	t.Run("Error handling in report generation", func(t *testing.T) {
-		// Test generateRepositoryCSVReport with empty data
-		emptySummary := &RepositorySummaryReport{
-			TotalRepositories: 0,
-			Repositories:      []RepositoryData{},
-		}
-
-		err := generateRepositoryCSVReport(emptySummary, tempDir)
-		if err != nil {
-			t.Errorf("generateRepositoryCSVReport with empty data failed: %v", err)
-		}
-
-		// Test generateRepositoryJSONReport with empty data
-		err = generateRepositoryJSONReport(emptySummary, tempDir)
-		if err != nil {
-			t.Errorf("generateRepositoryJSONReport with empty data failed: %v", err)
-		}
-
-	})
 }
 
-func TestSummaryReportsRemoveALegacySummaryPDF(t *testing.T) {
-	// A result set written by an earlier version still holds a summary PDF. Rebuilding the
-	// reports removes it, so it is neither zipped nor mistaken for a current report.
+// readCSV returns the repository CSV of the results under directory, one slice per row.
+func readCSV(t *testing.T, directory string, selection ReportSelection) [][]string {
+	t.Helper()
+	var out bytes.Buffer
+	if err := WriteRepositoryCSV(&out, directory, selection); err != nil {
+		t.Fatalf("WriteRepositoryCSV: %v", err)
+	}
+	// The reader rejects a row whose width differs from the header's.
+	rows, err := csv.NewReader(&out).ReadAll()
+	if err != nil {
+		t.Fatalf("the CSV cannot be read back: %v", err)
+	}
+	return rows
+}
+
+func TestRepositoryCSVListsEveryRepository(t *testing.T) {
 	base := t.TempDir()
-	legacy := legacySummaryPDFPath(filepath.Join(base, "Results"))
-	if err := os.MkdirAll(filepath.Dir(legacy), 0755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(legacy, []byte("%PDF-1.3 old"), 0644); err != nil {
-		t.Fatal(err)
-	}
-	perRepo := filepath.Join(filepath.Dir(legacy), "Result_acme__svc__main_byfile.pdf")
-	if err := os.WriteFile(perRepo, []byte("%PDF-1.3"), 0644); err != nil {
-		t.Fatal(err)
-	}
+	writeRepoFixtures(t, base, "github", []ProjectBranch{
+		{Org: "acme", RepoSlug: "small", MainBranch: testBranchMain},
+		{Org: "acme", RepoSlug: "large", MainBranch: "release/1.0"},
+	}, 70, 160)
 
-	origWD, _ := os.Getwd()
-	if err := os.Chdir(base); err != nil {
-		t.Fatal(err)
+	rows := readCSV(t, base, ReportSelection{})
+	want := []string{
+		"#|Organization|Project|Repository|Branch|Lines|Blank Lines|Comments|Code Lines|Language 1|Language 1 Code Lines",
+		"1|acme||large|release/1.0|320|3|4|160|Go|160",
+		"2|acme||small|main|140|3|4|70|Go|70",
+		"TOTAL|||2 repositories||460|6|8|230||",
 	}
-	t.Cleanup(func() { _ = os.Chdir(origWD) })
-	branch := ProjectBranch{Org: "acme", RepoSlug: "svc", MainBranch: testBranchMain}
-	writeRepoFixture(t, "Results", "github", branch, 100, []LanguageShare{{Language: "Go", CodeLines: 100}})
-
-	if err := GenerateRepositorySummaryReportsWith("Results", SummaryReportOptions{}); err != nil {
-		t.Fatalf("GenerateRepositorySummaryReportsWith: %v", err)
+	if len(rows) != len(want) {
+		t.Fatalf("got %d rows, want %d: %v", len(rows), len(want), rows)
 	}
-	if _, err := os.Stat(legacy); !os.IsNotExist(err) {
-		t.Errorf("the legacy summary PDF should be removed (err=%v)", err)
+	for i := range want {
+		if got := strings.Join(rows[i][:11], "|"); got != want[i] {
+			t.Errorf("row %d = %q, want %q", i, got, want[i])
+		}
 	}
-	if _, err := os.Stat(perRepo); err != nil {
-		t.Errorf("per-repository PDFs in the same directory must be kept: %v", err)
+	if width := 9 + TopLanguagesShown*2; len(rows[0]) != width {
+		t.Errorf("rows have %d columns, want %d", len(rows[0]), width)
 	}
 }
 
-func TestRemoveLegacySummaryPDFIsIdempotent(t *testing.T) {
+func TestRepositoryCSVFlagsDeselectedAfterTheTotals(t *testing.T) {
 	base := t.TempDir()
-	if err := RemoveLegacySummaryPDF(base); err != nil {
-		t.Errorf("removing a file that is not there should succeed, got %v", err)
+	branches := []ProjectBranch{
+		{Org: "acme", RepoSlug: testRepoKeep, MainBranch: testBranchMain},
+		{Org: "acme", RepoSlug: testRepoDrop, MainBranch: testBranchMain},
+	}
+	writeRepoFixtures(t, base, "github", branches, 100, 40)
+
+	rows := readCSV(t, base, ReportSelection{Deselected: []DeselectedRepo{
+		{Key: DeselectionKey("acme", testRepoDrop, testBranchMain)},
+	}})
+	if len(rows) != 4 {
+		t.Fatalf("got %d rows, want the header, keep, the totals and drop: %v", len(rows), rows)
+	}
+	if rows[2][0] != "TOTAL" || rows[2][8] != "100" {
+		t.Errorf("totals = %v, want 100 code lines without drop", rows[2])
+	}
+	if rows[3][0] != "DESELECTED" || rows[3][3] != testRepoDrop || rows[3][8] != "40" {
+		t.Errorf("last row = %v, want drop flagged with its 40 lines", rows[3])
 	}
 }
 
-func TestLegacySummaryPDFThatCannotBeRemovedDoesNotStopTheReports(t *testing.T) {
-	// Something that cannot simply be deleted where the old PDF was - a non-empty
-	// directory - is reported, and the CSV and JSON are still written.
-	base := t.TempDir()
-	blocker := legacySummaryPDFPath(filepath.Join(base, "Results"))
-	if err := os.MkdirAll(filepath.Join(blocker, "inside"), 0755); err != nil {
-		t.Fatal(err)
-	}
-	if err := RemoveLegacySummaryPDF(filepath.Join(base, "Results")); err == nil {
-		t.Error("a path that cannot be removed should be reported")
-	}
-
-	origWD, _ := os.Getwd()
-	if err := os.Chdir(base); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Chdir(origWD) })
-	branch := ProjectBranch{Org: "acme", RepoSlug: "svc", MainBranch: testBranchMain}
-	writeRepoFixture(t, "Results", "github", branch, 100, []LanguageShare{{Language: "Go", CodeLines: 100}})
-
-	if err := GenerateRepositorySummaryReportsWith("Results", SummaryReportOptions{}); err != nil {
-		t.Fatalf("GenerateRepositorySummaryReportsWith: %v", err)
-	}
-	// Both are checked on disk: the generator logs a failed report rather than returning
-	// it, so a nil error alone does not show either was written.
-	for name, path := range map[string]string{
-		"CSV":  filepath.Join("Results", "byfile-report", "csv-report", "repository_summary.csv"),
-		"JSON": filepath.Join("Results", "byfile-report", "repository_summary.json"),
+// Two projects can each hold a repository of the same name. Both have to be listed, and
+// told apart.
+func TestSameNamedRepositoriesAreListedSeparately(t *testing.T) {
+	for _, tc := range []struct {
+		platform      string
+		first, second ProjectBranch
+		projects      string
+	}{
+		{"azure", ProjectBranch{Org: "acme", ProjectKey: "Payments"}, ProjectBranch{Org: "acme", ProjectKey: "Orders"}, "Orders,Payments"},
+		{"bitbucket", ProjectBranch{Org: "acme", ProjectKey: "PAY"}, ProjectBranch{Org: "acme", ProjectKey: "ORD"}, "ORD,PAY"},
+		{"bitbucket_dc", ProjectBranch{ProjectKey: "PAY"}, ProjectBranch{ProjectKey: "ORD"}, "ORD,PAY"},
+		{"gitlab", ProjectBranch{Org: "acme", Namespace: "acme/pay/api"}, ProjectBranch{Org: "acme", Namespace: "acme/ord/eu/api"}, "ord/eu,pay"},
+		{"gitlab", ProjectBranch{Org: "acme", Namespace: "acme/api"}, ProjectBranch{Org: "acme", Namespace: "acme/ord/api"}, "ord,"},
+		{"github", ProjectBranch{Org: "acme"}, ProjectBranch{Org: "globex"}, ","},
 	} {
-		if _, err := os.Stat(path); err != nil {
-			t.Errorf("the %s should still be written: %v", name, err)
+		t.Run(tc.platform+" "+tc.projects, func(t *testing.T) {
+			base := t.TempDir()
+			for _, b := range []*ProjectBranch{&tc.first, &tc.second} {
+				b.RepoSlug, b.MainBranch = "api", testBranchMain
+			}
+			writeRepoFixtures(t, base, tc.platform, []ProjectBranch{tc.first, tc.second}, 100, 200)
+
+			rows := readCSV(t, base, ReportSelection{})
+			if len(rows) != 4 || rows[3][8] != "300" {
+				t.Fatalf("got %v, want two repositories of 300 lines in total", rows)
+			}
+			if got := rows[1][2] + "," + rows[2][2]; got != tc.projects {
+				t.Errorf("projects = %q, want %q", got, tc.projects)
+			}
+
+			// The same repositories the totals count, each found again by its own key.
+			_, totals, err := CollectResultTotals(base, nil, LanguageExclusion{})
+			if err != nil || repoTotalsSum(totals) != 300 {
+				t.Errorf("totals = %+v, %v; want 300 lines", totals, err)
+			}
+			repositories, err := ReadRepositoryDataWith(base, LanguageExclusion{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, repo := range repositories {
+				spec, branch, err := FindRepository(base, repo.Key)
+				if err != nil || spec.FirstPart(branch) != repo.Org {
+					t.Errorf("%s leads to %+v, %v", repo.Key, branch, err)
+				}
+			}
+		})
+	}
+}
+
+func TestGitLabGroup(t *testing.T) {
+	for _, tc := range []struct{ org, namespace, group, project string }{
+		{"acme", "acme/api", "acme", ""},
+		{"acme", "acme/backend/api", "acme/backend", "backend"},
+		{"Acme", "acme/backend/api", "acme/backend", "backend"},
+		{"acme/backend", "acme/backend/api", "acme/backend", ""},
+		{"acme", "acme-labs/x/api", "acme-labs/x", "acme-labs/x"}, // another group, not inside acme
+		{"acme", "", "acme", ""},                                  // path not known
+	} {
+		if got := GitLabGroup(tc.org, tc.namespace); got != tc.group {
+			t.Errorf("GitLabGroup(%q, %q) = %q, want %q", tc.org, tc.namespace, got, tc.group)
 		}
+		if got := gitLabSubgroup(ProjectBranch{Org: tc.org, Namespace: tc.namespace}); got != tc.project {
+			t.Errorf("subgroup of %q in %q = %q, want %q", tc.namespace, tc.org, got, tc.project)
+		}
+	}
+}
+
+func TestRepositoryCSVReportsMissingResults(t *testing.T) {
+	if err := WriteRepositoryCSV(&bytes.Buffer{}, t.TempDir(), ReportSelection{}); err == nil {
+		t.Error("a CSV without any results should be an error, not an empty file")
 	}
 }
