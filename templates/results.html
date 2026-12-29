@@ -24,6 +24,13 @@
       .pager ul { display:flex; flex-wrap:wrap; gap:4px; list-style:none; margin:0; padding:0; }
       .pager li > * { display:block; min-width:32px; text-align:center; }
       .pager [aria-current] { background:var(--blue); border-color:var(--blue); color:#fff; opacity:1; }
+      .months { display:flex; list-style:none; margin:0; padding:22px 0 0; text-align:center; font-size:12px; }
+      .months li { flex:1; min-width:0; }
+      .months .plot { display:flex; flex-direction:column; justify-content:flex-end; height:150px; padding:0 8%; border-bottom:1px solid var(--border); }
+      .months i { flex:none; background:var(--blue); border-radius:4px 4px 0 0; }
+      .months li:hover i { background:var(--link); }
+      .months b { margin:0 -30%; font-weight:500; }
+      .months span { display:block; margin-top:5px; color:var(--muted); }
       dialog { width:520px; max-width:92vw; border:1px solid var(--border); border-radius:8px; padding:0; color:inherit; box-shadow:0 8px 28px rgba(11,39,66,.3); }
       dialog::backdrop { background:rgba(11,39,66,.35); }
       dialog > div { padding:16px 18px; }
@@ -42,6 +49,7 @@
       /* Keeps the code lines on a phone's screen. A repository's languages are on its page too. */
       @media (max-width:700px) {
         #repositories th:nth-child(5), #repositories .langs { display:none; }
+        .months { font-size:9px; }
       }
     </style>
   </head>
@@ -84,10 +92,19 @@
             <div class="muted small">Repositories counted</div>
             <div class="n">{{comma (len .Repositories)}}</div>
             {{with .FoundLine}}<div class="muted small">{{.}}</div>{{end}}
-            {{if .NotCounted.Total}}<button type="button" class="link small" id="showNotCounted">See the {{comma .NotCounted.Total}} not counted</button>{{end}}
+            {{if .NotCounted.Total}}<button type="button" class="link small" data-opens="notCounted">See the {{comma .NotCounted.Total}} not counted</button>{{end}}
             {{with .ScanSummary}}{{if .OtherBranch}}<div class="small"><a href="#other-branch">See the {{comma (len .OtherBranch)}} counted on their default branch</a></div>{{end}}{{end}}
             {{if .SkippedRepos}}<div class="small"><a href="#could-not-analyze">See the {{len .SkippedRepos}} that could not be analyzed</a></div>{{end}}
           </div>
+          {{with .PullRequests}}
+          <div class="tile">
+            <div class="muted small">Pull requests per month</div>
+            <div class="n">{{if .Counted}}{{.PerMonth}}{{else}}&ndash;{{end}}</div>
+            {{if .Counted}}<div class="muted small">{{comma .Total}} in the last {{len .Months}} months</div>{{end}}
+            {{if .ByBots}}<button type="button" class="link small" data-opens="pullRequests">See the {{comma .ByBots}} not counted</button>{{end}}
+            {{if .Unavailable}}<div class="small">{{if .Counted}}Incomplete: {{end}}<button type="button" class="link small" data-opens="pullRequests">{{plural .Unavailable "repository"}} could not be read</button></div>{{end}}
+          </div>
+          {{end}}
           <div class="steps">
             <h3>Optional steps to refine results</h3>
             <ul>
@@ -117,6 +134,20 @@
         </div>
         {{end}}{{end}}
 
+        {{with .PullRequests}}{{if .Counted}}
+        <section class="card" id="pullRequestsPerMonth">
+          <header>
+            <h2>Pull requests opened per month</h2>
+            <span class="muted small">{{.First.Format "Jan 2006"}} to {{.Last.Format "Jan 2006"}}, without bots</span>
+          </header>
+          {{$busiest := .Busiest}}
+          <ol class="months">
+            {{range .Months}}<li title="{{.Start.Format "January 2006"}}: {{comma .Count}}"><div class="plot"><b>{{comma .Count}}</b><i style="height:{{printf "%.2f" (percent .Count $busiest)}}%"></i></div><span>{{.Start.Format "Jan"}}</span></li>
+            {{end}}
+          </ol>
+        </section>
+        {{end}}{{end}}
+
         <section class="card" id="repositories">
           <header>
             <h2>Repositories</h2>
@@ -136,6 +167,7 @@
                   <th class="sortable" data-column="language">Top languages <span class="arrow"></span></th>
                   <th class="sortable num" data-column="codelines">Code lines <span class="arrow"></span></th>
                   <th>Share of total</th>
+                  {{if .PullRequests}}<th class="sortable num" data-column="prs" title="Pull requests opened per month, without bots">PRs per month <span class="arrow"></span></th>{{end}}
                 </tr>
               </thead>
               <tbody id="repositoryTableBody">
@@ -143,7 +175,7 @@
                 {{/* One loop over TableRows, not counted-then-left-out: a repository left out
                      keeps its place, so it stays where the user was looking. */}}
                 {{range .TableRows}}
-                <tr{{if .Deselected}} class="left-out"{{end}} data-key="{{.Key}}" data-repository="{{if and $owner .Org}}{{.Org}}/{{end}}{{.Repository}}" data-branch="{{.Branch}}" data-language="{{.PrimaryLanguage}}" data-codelines="{{.CodeLines}}"{{if $.Changed .}} data-changed{{end}}>
+                <tr{{if .Deselected}} class="left-out"{{end}} data-key="{{.Key}}" data-repository="{{if and $owner .Org}}{{.Org}}/{{end}}{{.Repository}}" data-branch="{{.Branch}}" data-language="{{.PrimaryLanguage}}" data-codelines="{{.CodeLines}}" data-prs="{{if .PullRequests}}{{if .PullRequests.Unavailable}}-1{{else}}{{.PullRequests.Total}}{{end}}{{else}}-2{{end}}"{{if $.Changed .}} data-changed{{end}}>
                   <td><input type="checkbox" autocomplete="off" class="repo-select" {{if not .Deselected}}checked {{end}}value="{{.Key}}" aria-label="Count {{.Repository}}"></td>
                   <td class="row-num muted">{{if .Deselected}}&mdash;{{else}}{{.Number}}{{end}}</td>
                   <td>
@@ -154,6 +186,7 @@
                   <td class="langs">{{template "languageChips" .}}</td>
                   <td class="num"><b>{{.CodeLinesF}}</b></td>
                   <td class="share"><span class="track"><i style="width:{{printf "%.2f" (percent .CodeLines $largest)}}%"></i></span><em>{{share (percent .CodeLines $total)}}</em></td>
+                  {{if $.PullRequests}}<td class="num">{{with .PullRequests}}{{if .Unavailable}}<span class="muted small" title="{{.Unavailable}}">not available</span>{{else}}<span title="{{comma .Total}} in 12 months">{{.PerMonth}}</span>{{end}}{{else}}<span class="muted">&mdash;</span>{{end}}</td>{{end}}
                 </tr>
                 {{end}}
               </tbody>
@@ -225,12 +258,27 @@
       </main>
     </div>
 
+    {{with .PullRequests}}{{if or .ByBots .Unavailable}}
+    <dialog id="pullRequests" aria-labelledby="pullRequestsTitle">
+      <div>
+        <header>
+          <h2 id="pullRequestsTitle">Pull requests not counted</h2>
+          <button type="button" class="btn close">Close &#10005;</button>
+        </header>
+        <div class="list">
+          {{with .Bots}}<section><h3>Opened by bots <em>{{comma $.PullRequests.ByBots}}</em></h3><ul>{{range .}}<li><span>{{.Bot}}</span><em>{{comma .Count}}</em></li>{{end}}</ul></section>{{end}}
+          {{with $.WithoutPullRequests}}<section><h3>Could not be read <em>{{plural (len .) "repository"}}</em></h3><ul>{{range .}}<li><span>{{with .Org}}{{.}} / {{end}}{{.Repository}}</span><small class="muted">{{.PullRequests.Unavailable}}</small></li>{{end}}</ul></section>{{end}}
+        </div>
+      </div>
+    </dialog>
+    {{end}}{{end}}
+
     {{if .NotCounted.Total}}
     <dialog id="notCounted" aria-labelledby="notCountedTitle">
       <div>
         <header>
           <h2 id="notCountedTitle">Not counted: {{plural .NotCounted.Total "repository"}}</h2>
-          <button type="button" class="btn" id="closeNotCounted">Close &#10005;</button>
+          <button type="button" class="btn close">Close &#10005;</button>
         </header>
         <input type="search" class="find" id="findNotCounted" placeholder="Find a repository" aria-label="Find a repository that is not counted">
         <div class="list">
@@ -307,6 +355,7 @@
       // searching and the heading's checkbox cover all of them.
       const PAGE_SIZE = 50;
       const TABLE_STATE_KEY = 'golc.repositoryTable';
+      const NUMBERS = ['codelines', 'prs']; // the columns sorted as numbers, largest first
       const tableBody = document.getElementById('repositoryTableBody');
       const search = document.getElementById('findRepository');
       let currentPage = 1;
@@ -344,8 +393,8 @@
       function sortTable(column, direction, page) {
         currentSort = {column: column, direction: direction};
         const sign = direction === 'asc' ? 1 : -1;
-        placeRows(repositoryRows().sort((a, b) => sign * (column === 'codelines'
-          ? Number(a.dataset.codelines) - Number(b.dataset.codelines)
+        placeRows(repositoryRows().sort((a, b) => sign * (NUMBERS.includes(column)
+          ? Number(a.dataset[column]) - Number(b.dataset[column])
           : a.dataset[column].toLowerCase().localeCompare(b.dataset[column].toLowerCase()))));
         showSortArrow();
         showPage(page || 1);
@@ -355,7 +404,7 @@
         th.addEventListener('click', () => {
           const column = th.dataset.column;
           const again = column === currentSort.column;
-          sortTable(column, again ? (currentSort.direction === 'asc' ? 'desc' : 'asc') : (column === 'codelines' ? 'desc' : 'asc'));
+          sortTable(column, again ? (currentSort.direction === 'asc' ? 'desc' : 'asc') : (NUMBERS.includes(column) ? 'desc' : 'asc'));
         });
       });
 
@@ -471,13 +520,17 @@
         showPage(1);
       }
 
-      // ─── Repositories that are not counted ──────────────────────────────────
+      // ─── What is not counted ────────────────────────────────────────────────
+      document.querySelectorAll('[data-opens]').forEach(button => {
+        button.addEventListener('click', () => document.getElementById(button.dataset.opens).showModal());
+      });
+      document.querySelectorAll('dialog').forEach(dialog => {
+        dialog.querySelector('.close').addEventListener('click', () => dialog.close());
+        // The dialog's content fills it, so a click on the dialog itself is one outside it.
+        dialog.addEventListener('click', event => { if (event.target === dialog) dialog.close(); });
+      });
       const notCounted = document.getElementById('notCounted');
       if (notCounted) {
-        document.getElementById('showNotCounted').addEventListener('click', () => notCounted.showModal());
-        document.getElementById('closeNotCounted').addEventListener('click', () => notCounted.close());
-        // The dialog's content fills it, so a click on the dialog itself is one outside it.
-        notCounted.addEventListener('click', event => { if (event.target === notCounted) notCounted.close(); });
         document.getElementById('findNotCounted').addEventListener('input', function() {
           const wanted = this.value.trim().toLowerCase();
           notCounted.querySelectorAll('section').forEach(section => {

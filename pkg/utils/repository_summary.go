@@ -128,6 +128,9 @@ type RepositoryData struct {
 	// the code lines they would add.
 	FoldersLeftOut          []string `json:"FoldersLeftOut,omitempty"`
 	FoldersLeftOutCodeLines int      `json:"FoldersLeftOutCodeLines,omitempty"`
+	// PullRequests are the repository's pull requests in the last full months. Nil when the
+	// scan did not count them.
+	PullRequests *PullRequestCount `json:"PullRequests,omitempty"`
 	// Deselected marks a row excluded from the totals. Set only on the results page's
 	// table view, where counted and deselected rows are interleaved so a deselected
 	// repository keeps its ranked position.
@@ -251,6 +254,10 @@ func WriteRepositoryCSV(w io.Writer, directory string, selection ReportSelection
 	for i := 1; i <= TopLanguagesShown; i++ {
 		header = append(header, fmt.Sprintf("Language %d", i), fmt.Sprintf("Language %d Code Lines", i))
 	}
+	pullRequests := LoadPullRequestReport(directory)
+	if pullRequests != nil {
+		header = append(header, "PRs per Month", "PRs 12 Months", "PRs Not Counted")
+	}
 	rows := [][]string{header}
 	total := RepositoryData{Repository: fmt.Sprintf("%d repositories", len(counted))}
 	for _, repo := range counted {
@@ -262,6 +269,7 @@ func WriteRepositoryCSV(w io.Writer, directory string, selection ReportSelection
 	}
 	totalRow := repositoryCSVRow(total)
 	totalRow[0] = "TOTAL"
+	totalRow = append(totalRow, pullRequestTotals(pullRequests.Summarize(repositoryKeys(counted)))...)
 	rows = append(rows, totalRow)
 
 	// Deselected repositories follow the totals, flagged in the first column so a
@@ -304,5 +312,47 @@ func repositoryCSVRow(repo RepositoryData) []string {
 			row = append(row, "", "")
 		}
 	}
-	return row
+	if repo.PullRequests == nil {
+		return row
+	}
+	if repo.PullRequests.Unavailable != "" {
+		return append(row, notAvailable, notAvailable, notAvailable)
+	}
+	return append(row, pullRequestCells(repo.PullRequests.Total(), repo.PullRequests.ByBots())...)
+}
+
+// notAvailable stands where a repository's pull requests could not be read. A zero would
+// say that it has none.
+const notAvailable = "not available"
+
+// pullRequestTotals are the pull request cells of the totals row: none when the scan did
+// not count them.
+func pullRequestTotals(summary *PullRequestSummary) []string {
+	switch {
+	case summary == nil:
+		return nil
+	case summary.Counted == 0:
+		return []string{notAvailable, notAvailable, notAvailable}
+	default:
+		return pullRequestCells(summary.Total, summary.ByBots)
+	}
+}
+
+// pullRequestCells writes the monthly average with a decimal, so that a quiet repository
+// does not read as having none and the cell stays a number.
+func pullRequestCells(total, byBots int) []string {
+	return []string{
+		strconv.FormatFloat(float64(total)/PullRequestMonths, 'f', 1, 64),
+		strconv.Itoa(total),
+		strconv.Itoa(byBots),
+	}
+}
+
+// repositoryKeys returns the keys of these repositories.
+func repositoryKeys(repositories []RepositoryData) []string {
+	keys := make([]string, 0, len(repositories))
+	for _, repo := range repositories {
+		keys = append(keys, repo.Key)
+	}
+	return keys
 }

@@ -23,6 +23,8 @@ type ProjectBranch struct {
 	ProjectKey string
 	RepoSlug   string
 	MainBranch string
+	// UpdatedOn is when anything in the repository last changed.
+	UpdatedOn time.Time `json:"-"`
 }
 
 type SummaryStats struct {
@@ -672,12 +674,16 @@ func getRepoAnalyse(params ParamsProjectBitbucket) ([]ProjectBranch, int, int, i
 				continue
 			}
 
-			importantBranches = append(importantBranches, ProjectBranch{
+			picked := ProjectBranch{
 				Org:        params.Organization,
 				ProjectKey: project.Key,
 				RepoSlug:   repo.Slug,
 				MainBranch: branch,
-			})
+			}
+			if repo.UpdatedOnTime != nil {
+				picked.UpdatedOn = *repo.UpdatedOnTime
+			}
+			importantBranches = append(importantBranches, picked)
 			loggers.Infof("\t\t✅ Repo %d: %s - Branch: %s", len(importantBranches), repo.Slug, branch)
 		}
 
@@ -774,6 +780,8 @@ func listReposForProject(parms ParamsProjectBitbucket, projectKey string) (int, 
 				Slug:       repo.Slug,
 				Uuid:       repo.UUID,
 				Is_private: repo.IsPrivate,
+
+				UpdatedOnTime: &repo.UpdatedOn,
 			}
 			if repo.Mainbranch.Name != "" {
 				bbRepo.Mainbranch = bitbucket.RepositoryBranch{

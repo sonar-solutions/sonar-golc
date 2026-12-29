@@ -165,6 +165,11 @@ func WriteGlobalReport(w io.Writer, directory string, selection ReportSelection)
 	// (older result sets) => nil, and the summary section renders nothing.
 	scanSummary := LoadScanSummary(directory)
 
+	keys := make([]string, 0, len(repoTotals))
+	for _, repo := range repoTotals {
+		keys = append(keys, repo.Key)
+	}
+
 	// Create a PDF
 	return renderGlobalPDF(w, globalPDFContent{
 		Languages:    languages,
@@ -176,6 +181,7 @@ func WriteGlobalReport(w io.Writer, directory string, selection ReportSelection)
 		RawTotalLOC:  rawTotalLOC,
 		RepoTotals:   repoTotals,
 		Excluded:     selection.Excluded,
+		PullRequests: LoadPullRequestReport(directory).Summarize(keys),
 	})
 }
 
@@ -895,7 +901,13 @@ func renderTopRepositoriesSection(pdf *gofpdf.Fpdf, tr func(string) string, repo
 		return
 	}
 
-	pdf.Ln(8)
+	// The heading, the column titles and the first repository stay together.
+	const headingH, titlesH, firstRowH = 10.0, 6.0, 6.0
+	if pdf.GetY()+8+headingH+titlesH+firstRowH+languageLineH > 270 {
+		pdf.AddPage()
+	} else {
+		pdf.Ln(8)
+	}
 
 	heading := fmt.Sprintf("Top %d Repositories by Lines of Code", len(top))
 	if len(repoTotals) > len(top) {
@@ -1210,6 +1222,8 @@ type globalPDFContent struct {
 	RepoTotals []RepoTotal
 	// Excluded is the language selection every figure in the report was counted under.
 	Excluded LanguageExclusion
+	// PullRequests are those of the repositories counted. Nil when the scan did not count them.
+	PullRequests *PullRequestSummary
 }
 
 func renderGlobalPDF(w io.Writer, content globalPDFContent) error {
@@ -1389,6 +1403,9 @@ func renderGlobalPDF(w io.Writer, content globalPDFContent) error {
 		rowH: rowH, barColors: barColors,
 	}
 	renderLanguageRows(pdf, languages, maxLOC, drawColHeaders, table, pageH-marginB)
+
+	// ── Pull requests section ────────────────────────────────────────
+	renderPullRequestsSection(pdf, tr, content.PullRequests, marginL, contentW)
 
 	// ── Top repositories section ─────────────────────────────────────
 	// Shares are computed against the same total the headline figure uses, so the

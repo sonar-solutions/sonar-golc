@@ -24,7 +24,8 @@
         "ResultAll": true,
         "Org": true,
         "WorkDir": "",
-        "CloneTimeout": 15
+        "CloneTimeout": 15,
+        "CountPullRequests": true
       },
       "BitBucket": {
         "Users": "XXXXX",
@@ -53,7 +54,8 @@
         "ResultAll": true,
         "Org": true,
         "WorkDir": "",
-        "CloneTimeout": 15
+        "CloneTimeout": 15,
+        "CountPullRequests": true
       },
       "Github": {
         "AccessToken": "XXXXX",
@@ -80,7 +82,8 @@
         "ResultAll": true,
         "Org": true,
         "WorkDir": "",
-        "CloneTimeout": 15
+        "CloneTimeout": 15,
+        "CountPullRequests": true
       },
       "GithubEnterprise": {
         "AccessToken": "XXXXX",
@@ -107,7 +110,8 @@
         "ResultAll": true,
         "Org": true,
         "WorkDir": "",
-        "CloneTimeout": 15
+        "CloneTimeout": 15,
+        "CountPullRequests": true
       },
       "Gitlab": {
         "AccessToken": "XXXXX",
@@ -134,7 +138,8 @@
         "ResultAll": true,
         "Org": true,
         "WorkDir": "",
-        "CloneTimeout": 15
+        "CloneTimeout": 15,
+        "CountPullRequests": true
       },
       "Azure": {
         "AccessToken": "XXXXX",
@@ -161,7 +166,8 @@
         "ResultAll": true,
         "Org": true,
         "WorkDir": "",
-        "CloneTimeout": 15
+        "CloneTimeout": 15,
+        "CountPullRequests": true
       },
       "AzureServer": {
         "AccessToken": "XXXXX",
@@ -188,7 +194,8 @@
         "ResultAll": true,
         "Org": true,
         "WorkDir": "",
-        "CloneTimeout": 15
+        "CloneTimeout": 15,
+        "CountPullRequests": true
       },
       "File": {
         "Organization": "XXXXX",

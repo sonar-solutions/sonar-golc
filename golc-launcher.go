@@ -183,6 +183,7 @@ var platformDefaults = map[string]map[string]interface{}{
 		"DefaultBranch": true, "SkipMissingBranch": false, "Stats": false, "ResultByFile": true,
 		"FolderKeywords": []interface{}{}, "FileNamePatterns": []interface{}{},
 		"WorkDir": "", "Repos": "", "Project": "", "Branch": "", "CloneTimeout": float64(15),
+		"CountPullRequests": true,
 	},
 	"GithubEnterprise": {
 		"DevOps": "github", "Apiver": "2022-11-28", "FileExclusion": "",
@@ -191,6 +192,7 @@ var platformDefaults = map[string]map[string]interface{}{
 		"DefaultBranch": true, "SkipMissingBranch": false, "Stats": false, "ResultByFile": true,
 		"FolderKeywords": []interface{}{}, "FileNamePatterns": []interface{}{},
 		"WorkDir": "", "Repos": "", "Project": "", "Branch": "", "CloneTimeout": float64(15),
+		"CountPullRequests": true,
 	},
 	"Gitlab": {
 		"DevOps": "gitlab", "Url": "https://gitlab.com/", "Apiver": "v4",
@@ -200,6 +202,7 @@ var platformDefaults = map[string]map[string]interface{}{
 		"DefaultBranch": true, "SkipMissingBranch": false, "Stats": false, "ResultByFile": true,
 		"FolderKeywords": []interface{}{}, "FileNamePatterns": []interface{}{},
 		"WorkDir": "", "Repos": "", "Project": "", "Branch": "", "CloneTimeout": float64(15),
+		"CountPullRequests": true,
 	},
 	"BitBucket": {
 		"DevOps": "bitbucket", "Url": "https://api.bitbucket.org/", "Apiver": "2.0",
@@ -209,6 +212,7 @@ var platformDefaults = map[string]map[string]interface{}{
 		"DefaultBranch": true, "SkipMissingBranch": false, "Stats": false, "ResultByFile": true,
 		"FolderKeywords": []interface{}{}, "FileNamePatterns": []interface{}{},
 		"WorkDir": "", "Repos": "", "Project": "", "Branch": "", "CloneTimeout": float64(15),
+		"CountPullRequests": true,
 	},
 	"BitBucketSRV": {
 		"DevOps": "bitbucket_dc", "Apiver": "1.0", "Baseapi": "rest/api/",
@@ -218,6 +222,7 @@ var platformDefaults = map[string]map[string]interface{}{
 		"DefaultBranch": true, "SkipMissingBranch": false, "Stats": false, "ResultByFile": true,
 		"FolderKeywords": []interface{}{}, "FileNamePatterns": []interface{}{},
 		"WorkDir": "", "Repos": "", "Project": "", "Branch": "", "CloneTimeout": float64(15),
+		"CountPullRequests": true,
 	},
 	"Azure": {
 		"DevOps": "azure", "Url": "https://dev.azure.com/", "Apiver": "7.1",
@@ -227,6 +232,7 @@ var platformDefaults = map[string]map[string]interface{}{
 		"DefaultBranch": true, "SkipMissingBranch": false, "Stats": false, "ResultByFile": true,
 		"FolderKeywords": []interface{}{}, "FileNamePatterns": []interface{}{},
 		"WorkDir": "", "Repos": "", "Project": "", "Branch": "", "CloneTimeout": float64(15),
+		"CountPullRequests": true,
 	},
 	"File": {
 		"DevOps": "file", "FileExclusion": "", "FileLoad": ".cloc_file_load",
@@ -522,6 +528,10 @@ func applyProgressCase(clean string, st *scanProgress, ev *ProgressEvent) {
 		ev.Type = "progress"
 		ev.Message = normalizeLogMessage(clean)
 		ev.Label = "Counting lines of code..."
+	case strings.Contains(clean, waitingForPullRequests):
+		ev.Type = "progress"
+		ev.Message = normalizeLogMessage(clean)
+		ev.Label = waitingForPullRequests
 	case strings.Contains(clean, "Analyse Report"):
 		st.phase = PhaseReporting
 		ev.Type = "progress"
