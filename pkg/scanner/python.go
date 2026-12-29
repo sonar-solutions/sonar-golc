@@ -41,7 +41,6 @@ type pythonCounter struct {
 // countPython adds the lines of a Python source to result. opensModule says whether the
 // source is a module of its own, which makes a string at its very top a docstring.
 func countPython(source string, opensModule bool, result *scanResult) {
-	source = strings.TrimPrefix(source, "\ufeff")
 	texts := strings.Split(source, "\n")
 	if texts[len(texts)-1] == "" {
 		texts = texts[:len(texts)-1]

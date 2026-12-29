@@ -263,6 +263,8 @@ func TestCountsMatchSonarQubeNcloc(t *testing.T) {
 		{"utf16/little.sql", parityUTF16(binary.LittleEndian, strings.ReplaceAll(parityUTF16SQL, "\n", "\r\n")), "PL/SQL", 4},
 		{"utf16/big.sql", parityUTF16(binary.BigEndian, parityUTF16SQL), "PL/SQL", 4},
 		{"utf16/little.py", parityUTF16(binary.LittleEndian, "\"\"\"doc\"\"\"\nx = 1\n"), "Python", 1},
+		{"utf16/notebook.ipynb", parityUTF16(binary.LittleEndian, analysis), "IPython Notebooks", 8},
+		{"nb/bom.ipynb", "\ufeff" + analysis, "IPython Notebooks", 8},
 		{"kotlin/A.kt", "val x = 1\n", "Kotlin", 1},
 
 		// SonarQube matches suffixes regardless of case.
