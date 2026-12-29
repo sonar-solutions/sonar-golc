@@ -204,10 +204,10 @@ func (sc *Scanner) scanFile(file analyzer.FileMetadata) (scanResult, error) {
 }
 
 // countText adds the lines of a decoded file to result. Most languages are counted line by
-// line as they are read; Python and notebooks have to be read whole first.
+// line as they are read; Python, notebooks and COBOL have to be read whole first.
 func (sc *Scanner) countText(text io.Reader, result *scanResult) error {
 	info := sc.SupportedLanguages[result.Metadata.Language]
-	if !info.JupyterNotebook && !info.PythonSyntax {
+	if !info.JupyterNotebook && !info.PythonSyntax && !info.CobolSyntax {
 		return sc.countLines(result.Metadata, text, result)
 	}
 
@@ -215,10 +215,13 @@ func (sc *Scanner) countText(text io.Reader, result *scanResult) error {
 	if err != nil {
 		return err
 	}
-	if info.JupyterNotebook {
+	switch {
+	case info.JupyterNotebook:
 		countNotebook(data, result)
-	} else {
+	case info.PythonSyntax:
 		countPython(string(data), true, result)
+	default:
+		countCobol(string(data), result)
 	}
 
 	return nil

@@ -55,14 +55,15 @@ func (a *Analyzer) MatchingFiles() ([]FileMetadata, error) {
 		}
 
 		fileExtension := a.getFileExtension(path)
-		if a.canAdd(path, fileExtension) {
+		language := a.SupportedExtensions[fileExtension]
+		if a.canAdd(path, fileExtension) && !holdsNoCode(path, language) {
 			fm := FileMetadata{
 				FilePath:  path,
 				Extension: fileExtension,
 				// YAML and JSON are refined to their IaC dialect where the content says
 				// so, because SonarQube counts those by default and plain YAML/JSON not
 				// at all. Any other language is returned unchanged, unopened.
-				Language: RefineLanguage(path, a.SupportedExtensions[fileExtension]),
+				Language: RefineLanguage(a.path, path, language),
 			}
 			files = append(files, fm)
 		}

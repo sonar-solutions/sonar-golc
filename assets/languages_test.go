@@ -165,7 +165,7 @@ func TestContentDetectedLanguagesInheritHostCommentSyntax(t *testing.T) {
 // The delimiter rule exists to match SonarQube's ncloc, which ignores a line holding only
 // a PHP tag. Whole-line matching is what makes "<?php $a = 1;" still count as code.
 func TestPHPDeclaresItsMarkupDelimiters(t *testing.T) {
-	want := map[string]bool{"<?php": false, "<?": false, "?>": false}
+	want := map[string]bool{"<?php": false, "<?PHP": false, "<?": false, "?>": false}
 	for _, d := range Languages["PHP"].NonCodeLines {
 		if _, ok := want[d]; !ok {
 			t.Errorf("unexpected PHP delimiter %q", d)

@@ -25,6 +25,10 @@ type LanguageInfo struct {
 	// line, because a docstring is a comment while any other triple-quoted string is code.
 	PythonSyntax bool
 
+	// CobolSyntax marks a language counted by column, because what a COBOL line means
+	// depends on where in the line it stands.
+	CobolSyntax bool
+
 	// ReportAs is the language whose name the reports show, when SonarQube groups this one
 	// under another: Scss is reported as CSS. The entry still supplies the comment syntax
 	// its files are scanned with. Empty means the language is reported under its own name.

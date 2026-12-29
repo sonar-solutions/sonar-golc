@@ -78,6 +78,44 @@ resource sa 'Microsoft.Storage/storageAccounts@2023-01-01' = {
 	parityGradleKts = "plugins {\n  kotlin(\"jvm\")\n}\n"
 	parityUTF16SQL  = "-- comment\n\n/* block\n   comment */\nCREATE TABLE t (\n  id INT\n);\n\nSELECT id FROM t; -- trailing\n"
 
+	// Comments marked in column 7 behind a sequence number or a change tag, COPY statements
+	// over one and two lines, listing statements, a line numbered but empty, and a tab.
+	parityCobolNumbered = `000100 IDENTIFICATION DIVISION.
+000200 PROGRAM-ID. A1.
+000300* note
+000400 DATA DIVISION.
+000500 WORKING-STORAGE SECTION.
+000600 COPY MYBOOK.
+000700 01  X PIC X.
+000800 PROCEDURE DIVISION.
+000900     DISPLAY X.
+001000/ page
+001100     STOP RUN.
+`
+	parityCobolTagged = `       IDENTIFICATION DIVISION.
+       PROGRAM-ID. A2.
+SI 12 * changed
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+CH 1   01  X PIC 9.
+001000                                                                  ID000001
+001001
+           COPY MYBOOK
+             REPLACING ==A== BY ==B==.
+           EJECT
+           SKIP1
+       PROCEDURE DIVISION.
+      *> floating at 7
+           *> floating at 12
+           COMPUTE X = 2
+             * 3.
+` + "\tSTOP RUN.\n"
+
+	parityVB6Class = "VERSION 1.0 CLASS\nBEGIN\n  MultiUse = -1\nEND\nAttribute VB_Name = \"Motor\"\nPublic Sub Run()\nEnd Sub\n"
+	paritySteps    = "steps:\n- script: echo\n"
+	parityJobs     = "jobs:\n- job: a\n"
+	parityResource = "resources:\n  a: 1\n"
+
 	parityMuleXML = `<?xml version="1.0" encoding="UTF-8"?>
 <mule xmlns="http://www.mulesoft.org/schema/mule/core"
       xmlns:ee="http://www.mulesoft.org/schema/mule/ee/core">
@@ -266,6 +304,26 @@ func TestCountsMatchSonarQubeNcloc(t *testing.T) {
 		{"utf16/notebook.ipynb", parityUTF16(binary.LittleEndian, analysis), "IPython Notebooks", 8},
 		{"nb/bom.ipynb", "\ufeff" + analysis, "IPython Notebooks", 8},
 		{"kotlin/A.kt", "val x = 1\n", "Kotlin", 1},
+		{"cobol/numbered.cbl", parityCobolNumbered, "COBOL", 8},
+		{"cobol/tagged.cbl", parityCobolTagged, "COBOL", 9},
+		{"azure-pipelines.yml", parityJobs, "Azure Pipelines", 2},
+		{"az/template.yml", "parameters:\n- name: a\n  type: string\n" + paritySteps, "Azure Pipelines", 5},
+		{"az/azure-pipelines/jobs.yml", parityJobs, "Azure Pipelines", 2},
+		{"az/azure-pipeline-ci.yaml", parityJobs, "Azure Pipelines", 2},
+		{"az/bom.yml", "\ufeffvariables:\n  a: 1\n", "Azure Pipelines", 2},
+		{"az/line70.yml", strings.Repeat("# c\n", 70) + paritySteps, "Azure Pipelines", 2},
+		{"nochart/values.yaml", parityResource, "Azure Pipelines", 2},
+		{"chart/Chart.yaml", "apiVersion: v2\nname: c\nversion: 1.0.0\n", "Kubernetes", 3},
+		{"chart/values.yaml", parityResource, "Kubernetes", 2},
+		{"chart/templates/x.yaml", "variables:\n  a: 1\n", "Kubernetes", 2},
+		{"k8s/both.yaml", "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: a\n" + parityResource, "Kubernetes", 6},
+		{"act/composite/action.yml", "name: a\ndescription: b\nruns:\n  using: composite\n  steps:\n  - run: ls\n    shell: bash\n", "GitHub Actions", 7},
+		{"act/js/action.yaml", "name: a\ndescription: b\nruns:\n  using: node20\n  main: i.js\n", "GitHub Actions", 5},
+		{".github/actions/x/action.yml", "name: a\nruns:\n  using: composite\n  steps:\n  - run: ls\n", "GitHub Actions", 5},
+		{".github/dependabot.yml", "version: 2\n" + parityResource, "Azure Pipelines", 3},
+		{"php/short.php", "<?\n$a = 1;\n", "PHP", 1},
+		{"php/upper.php", "<?PHP\n$a = 1;\n", "PHP", 1},
+		{"php/utf16.php", parityUTF16(binary.LittleEndian, "<?php\n$a = 1;\n"), "PHP", 1},
 
 		// SonarQube matches suffixes regardless of case.
 		{"case/Upper.PY", "x = 1\nprint(x)\n", "Python", 2},
@@ -308,8 +366,21 @@ func TestCountsMatchSonarQubeNcloc(t *testing.T) {
 		{"ps/Module.psd1", "@{\n    # manifest\n    ModuleVersion = '1.0.0'\n    RootModule = 'Module.psm1'\n}\n", "PowerShell", 4},
 		{"case/Upper.PS1", parityPowerShell, "PowerShell", 11},
 	}
-	// SonarQube counts no lines for these, so GoLC must not pick them up at all.
+	// SonarQube counts no lines for these, so GoLC must not pick them up at all. Plain YAML
+	// is the exception: GoLC lists it, but keeps it out of the total.
 	ignored := []parityFile{
+		{path: "php/notag.inc", content: "just text\nmore\n"},
+		{path: "php/html.php", content: "<html>\n</html>\n"},
+		{path: "php/xml.php", content: "<?xml version=\"1.0\"?>\n<a/>\n"},
+		{path: "vb6/Motor.cls", content: parityVB6Class},
+		{path: "az/jobs.yml", content: parityJobs},
+		{path: "az/azure-pipelines-ci.yml", content: parityJobs},
+		{path: "az/late.yml", content: "# " + strings.Repeat("x", 9000) + "\n" + paritySteps},
+		{path: "az/.hidden.yml", content: paritySteps},
+		{path: ".azure-pipelines/build.yml", content: paritySteps},
+		{path: "kust/kustomization.yaml", content: parityResource},
+		{path: "act/other/action.yml", content: "name: a\nvalue: 1\n"},
+		{path: "act/two/action.yml", content: "name: a\nruns: b\n"},
 		{path: "r/report.Rmd", content: parityRMarkdown},
 		{path: "r/lower.rmd", content: parityRMarkdown},
 		{path: "docker11/MyDockerfile", content: parityDocker},
@@ -380,7 +451,7 @@ func TestCountsMatchSonarQubeNcloc(t *testing.T) {
 		}
 	}
 	for _, f := range ignored {
-		if r, ok := got[f.path]; ok {
+		if r, ok := got[f.path]; ok && r.Metadata.Language != "YAML" {
 			t.Errorf("%s was counted as %s; SonarQube counts no lines for it", f.path, r.Metadata.Language)
 		}
 	}
