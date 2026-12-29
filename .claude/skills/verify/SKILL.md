@@ -197,6 +197,22 @@ the Azure NTLM path, GitLab group discovery or Bitbucket DC pagination. Long-liv
 repositories already exist in `golc-`prefixed containers on each platform; ask the user for
 the org, group or project name and point GoLC at it. Nothing local is required.
 
+**Bitbucket Data Center runs locally**, in `~/golc-env/bitbucket-lab` (credentials in
+`~/golc-env/golc-bb-onprem.env`). When that folder exists, scan it whenever a change touches
+`BitBucketSRV` or code shared by all platforms (cloning, counting, reports, the launcher).
+Its built-in license expires 3 hours after startup and a restart renews it, so restart it
+first if it is stopped or has been up for more than about 2 hours:
+
+```bash
+docker ps --filter name=bitbucket-dc --format '{{.Status}}'      # empty = stopped
+(cd ~/golc-env/bitbucket-lab && docker compose restart)          # keeps the repositories
+until curl -s localhost:7990/status | grep -q '"RUNNING"'; do sleep 3; done   # 1-2 minutes
+```
+
+A full scan shows 31 repositories: the 30 in project `GOLC` and Bitbucket's own sample, which
+adds 0 lines. If a restart is not enough, `redeploy.sh` in that folder wipes and rebuilds it:
+ask the user before running it.
+
 ## Drive the dashboard
 
 Ask the launcher for it, the way the "open results" button does:
