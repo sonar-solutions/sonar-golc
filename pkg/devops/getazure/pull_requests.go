@@ -96,6 +96,7 @@ func (c pullRequestCounter) countProject(ctx context.Context, tally *pullrequest
 	}
 	// One opened meanwhile moves the others to the next page, where they appear again.
 	seen := map[int]bool{}
+	repeated := 0 // pages in a row without a new one
 	// Read until a page is empty: a server may send fewer than it was asked for.
 	for skip := 0; ; {
 		query.Set("$skip", strconv.Itoa(skip))
@@ -106,7 +107,7 @@ func (c pullRequestCounter) countProject(ctx context.Context, tally *pullrequest
 		if err := c.client.Get(ctx, address, &page); err != nil {
 			return err
 		}
-		older := 0
+		older, known := 0, len(seen)
 		for _, pr := range page.Value {
 			if !seen[pr.ID] {
 				seen[pr.ID] = true
@@ -119,6 +120,13 @@ func (c pullRequestCounter) countProject(ctx context.Context, tally *pullrequest
 		// A server too old to know minTime sends its whole history, the newest first.
 		if older == len(page.Value) {
 			return nil
+		}
+		repeated++
+		if len(seen) > known {
+			repeated = 0
+		}
+		if repeated > 1 {
+			return pullrequests.ErrSamePage
 		}
 		skip += len(page.Value)
 	}

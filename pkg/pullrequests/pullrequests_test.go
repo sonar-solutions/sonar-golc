@@ -46,6 +46,16 @@ func TestTally(t *testing.T) {
 	}
 }
 
+func TestTallyShortensLongReasons(t *testing.T) {
+	tally := NewTally(window, []string{"failed", "unfinished"})
+	tally.Fail(strings.Repeat("é", 5000), "failed")
+	for key, count := range tally.report(strings.Repeat("é", 5000)).Repositories {
+		if count.Unavailable != strings.Repeat("é", maxReason)+"..." {
+			t.Errorf("%s: the reason has %d bytes", key, len(count.Unavailable))
+		}
+	}
+}
+
 func TestSettle(t *testing.T) {
 	tally := NewTally(window, []string{"read", "private", "limited"})
 	if err := tally.Settle(nil, "read"); err != nil {
@@ -173,7 +183,6 @@ func TestClientTellsRefusalsApart(t *testing.T) {
 		{"one private repository", nil, `403 {"errors":[{"message":"You are not permitted"}]}`, false, "You are not permitted"},
 		{"missing repository", nil, `404 <html>`, false, "not found"},
 		{"other refusal", nil, `400 {}`, false, "refused the request (HTTP 400)"},
-		{"long message", nil, `400 {"message":"` + strings.Repeat("é", 5000) + `"}`, false, "(HTTP 400: " + strings.Repeat("é", maxDetail) + "...)"},
 		{"sign-in page", nil, `200 <html>`, false, "not readable"},
 	}
 	for _, tt := range tests {

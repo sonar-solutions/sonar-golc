@@ -218,3 +218,12 @@ func TestGraphQLAddress(t *testing.T) {
 		}
 	}
 }
+
+func TestCountPullRequestsStopsWhenTheSamePageComesBack(t *testing.T) {
+	report, err := countPullRequests(t, []string{"api"}, func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprintf(w, `{"data":{"r0":%s}}`, githubPage("same", githubNode("2026-11-20", humanAuthor)))
+	})
+	if count := report.Repositories["acme__api__main"]; err != nil || count.Unavailable != pullrequests.ErrSamePage.Error() {
+		t.Errorf("count = %+v, error = %v", count, err)
+	}
+}

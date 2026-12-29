@@ -157,6 +157,9 @@ func (c *mergeRequestCounter) countFollowing(ctx context.Context, tally *pullreq
 		if list, err = c.page(ctx, from, window, &cursor); err != nil {
 			return err
 		}
+		if list.PageInfo.HasNextPage && list.PageInfo.EndCursor == cursor {
+			return pullrequests.ErrSamePage
+		}
 		c.add(tally, from, list.Nodes, window)
 	}
 	return nil

@@ -243,3 +243,12 @@ func TestCountPullRequestsOfOneProjectDoesNotReadItsGroup(t *testing.T) {
 		t.Errorf("report = %+v, error = %v", report.Repositories, err)
 	}
 }
+
+func TestCountPullRequestsStopsWhenTheSamePageComesBack(t *testing.T) {
+	report, err := countMergeRequests(t, func(w http.ResponseWriter, _ string, _ mergeRequestVariables) {
+		io.WriteString(w, mergeRequestPage("same", mergeRequestNode("2025-12-10", person, "acme/web")))
+	})
+	if count := report.Repositories[webKey]; err != nil || count.Unavailable != pullrequests.ErrSamePage.Error() {
+		t.Errorf("count = %+v, error = %v", count, err)
+	}
+}

@@ -90,3 +90,12 @@ func TestCountPullRequestsStopsWithoutTheScope(t *testing.T) {
 		}
 	}
 }
+
+func TestCountPullRequestsStopsWhenTheSamePageComesBack(t *testing.T) {
+	report, err := countPullRequests(t, []ProjectBranch{{ProjectKey: "SHOP", RepoSlug: "api", MainBranch: "main"}}, func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `{"next":"http://%s%s?page=2","values":[%s]}`, r.Host, r.URL.Path, bitbucketItem("2026-11-02", "null"))
+	})
+	if count := report.Repositories["SHOP__api__main"]; err != nil || count.Unavailable != pullrequests.ErrSamePage.Error() {
+		t.Errorf("count = %+v, error = %v", count, err)
+	}
+}

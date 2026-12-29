@@ -83,10 +83,21 @@ func (t *Tally) Fail(reason string, keys ...string) {
 	defer t.mu.Unlock()
 	for _, key := range keys {
 		if _, wanted := t.counts[key]; wanted && !t.finished[key] {
-			t.counts[key] = utils.PullRequestCount{Unavailable: reason}
+			t.counts[key] = unavailable(reason)
 			t.finished[key] = true
 		}
 	}
+}
+
+// maxReason is how many characters of a reason are kept: it can hold a platform's message,
+// and has to fit in the reports.
+const maxReason = 200
+
+func unavailable(reason string) utils.PullRequestCount {
+	if runes := []rune(reason); len(runes) > maxReason {
+		reason = string(runes[:maxReason]) + "..."
+	}
+	return utils.PullRequestCount{Unavailable: reason}
 }
 
 // Settle records how reading the pull requests of these repositories ended. It returns the
@@ -111,7 +122,7 @@ func (t *Tally) report(unfinished string) utils.PullRequestReport {
 	report := utils.NewPullRequestReport(t.window)
 	for key, count := range t.counts {
 		if !t.finished[key] {
-			count = utils.PullRequestCount{Unavailable: unfinished}
+			count = unavailable(unfinished)
 		}
 		report.Repositories[key] = count
 	}

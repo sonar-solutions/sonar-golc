@@ -79,6 +79,9 @@ func countRepository(ctx context.Context, client *pullrequests.Client, tally *pu
 			}
 			tally.Add(repo.Key(), pr)
 		}
+		if page.Next == next {
+			return pullrequests.ErrSamePage
+		}
 		next = page.Next
 	}
 	return nil

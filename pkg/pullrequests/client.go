@@ -22,8 +22,9 @@ const requestTimeout = 60 * time.Second
 // server is then down or out of reach, and not just slow to answer some of them.
 const maxFailures = 20
 
-// maxDetail is how many characters of a platform's own message are kept for the reports.
-const maxDetail = 200
+// ErrSamePage ends the reading of a list whose next page is the one just read. A faulty server
+// would otherwise keep the scan waiting forever.
+var ErrSamePage = errors.New("the server keeps sending the same page")
 
 // errGaveUp marks the error of the last of those failures.
 var errGaveUp = errors.New("too many requests failed, the last one because")
@@ -209,9 +210,6 @@ func messageIn(reply []byte) string {
 	}
 	if message == "" && len(body.Errors) > 0 {
 		message = body.Errors[0].Message
-	}
-	if runes := []rune(strings.TrimSpace(message)); len(runes) > maxDetail {
-		return string(runes[:maxDetail]) + "..."
 	}
 	return strings.TrimSpace(message)
 }

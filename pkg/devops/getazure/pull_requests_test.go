@@ -131,3 +131,13 @@ func TestKeyWithoutAProject(t *testing.T) {
 		t.Errorf("key = %q", key)
 	}
 }
+
+func TestCountPullRequestsStopsWhenTheSamePageComesBack(t *testing.T) {
+	page := azurePage(azureItem("web", "2026-11-20", azurePerson))
+	report, err := countPullRequests(t, func(w http.ResponseWriter, _ *http.Request) {
+		io.WriteString(w, page)
+	})
+	if count := report.Repositories["Other__web__main"]; err != nil || count.Unavailable != pullrequests.ErrSamePage.Error() {
+		t.Errorf("count = %+v, error = %v", count, err)
+	}
+}

@@ -205,6 +205,10 @@ func addReply(tally *pullrequests.Tally, batch []pullRequestPage, reply pullRequ
 			continue
 		}
 		cursor := list.PageInfo.EndCursor
+		if page.cursor != nil && *page.cursor == cursor {
+			tally.Fail(pullrequests.ErrSamePage.Error(), key)
+			continue
+		}
 		following = append(following, pullRequestPage{repo: page.repo, cursor: &cursor})
 	}
 	return following

@@ -43,7 +43,8 @@ func (r *Run) Finished() bool {
 }
 
 // Wait returns the counts once the count is over. It has no time limit, and needs none: each
-// request has one, and the count ends by itself when the platform refuses it or is down. The
+// request has one, no list is followed in circles, and the count ends by itself when the
+// platform refuses it or is down. The
 // error says why some repositories have no count, and is nil when all were reached.
 func (r *Run) Wait() (utils.PullRequestReport, error) {
 	<-r.finished
