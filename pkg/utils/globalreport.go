@@ -81,6 +81,8 @@ type Globalinfo struct {
 	LinesOfCodeLargestRepo string `json:"LinesOfCodeLargestRepo"`
 	DevOpsPlatform         string `json:"DevOpsPlatform"`
 	NumberRepos            int    `json:"NumberRepos"`
+	// ScanDate is the day the scan started, as 2006-01-02.
+	ScanDate string `json:"ScanDate,omitempty"`
 	// ExcludedLanguages is the selection the scanner counted TotalLinesOfCode under. Nil
 	// in a file written before it was recorded - see LanguageExclusion.Matches.
 	ExcludedLanguages []string `json:"ExcludedLanguages,omitempty"`

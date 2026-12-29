@@ -135,6 +135,7 @@ func setupResultsFixture(t *testing.T) {
 		"LinesOfCodeLargestRepo": "1.00K",
 		"DevOpsPlatform":         "github",
 		"NumberRepos":            2,
+		"ScanDate":               "2026-12-29",
 	})
 }
 
@@ -388,8 +389,8 @@ func TestReportsAreNamedAfterWhatTheyCover(t *testing.T) {
 	check := func(scope string) {
 		t.Helper()
 		for name, want := range map[string]string{
-			reportPDF: `attachment; filename="GlobalReport_` + scope + `.pdf"`,
-			reportCSV: `attachment; filename="RepositorySummary_` + scope + `.csv"`,
+			reportPDF: "attachment; filename=GoLC_acme_2026-12-29_" + scope + ".pdf",
+			reportCSV: "attachment; filename=GoLC_acme_2026-12-29_" + scope + "_repositories.csv",
 		} {
 			rec := serveReport(t, name)
 			if rec.Code != http.StatusOK || rec.Body.Len() == 0 {
