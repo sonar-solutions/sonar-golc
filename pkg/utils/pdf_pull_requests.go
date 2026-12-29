@@ -59,7 +59,7 @@ func pullRequestLines(summary PullRequestSummary) []string {
 	if summary.Counted == 0 {
 		return []string{"Not available: " + missing}
 	}
-	lines := []string{fmt.Sprintf("Average: %s per month. Total: %s from %s to %s, without bots.",
+	lines := []string{fmt.Sprintf("Average: %s per month. Total: %s from %s to %s.",
 		summary.PerMonth(), withThousandsSeparator(summary.Total),
 		summary.First().Format("January 2006"), summary.Last().Format("January 2006"))}
 	if missing != "" {
