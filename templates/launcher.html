@@ -62,8 +62,11 @@
       .tip:hover > div, .tip:focus-within > div { display:block; }
       /* Opens upwards here: beside or below it would cover the next field's own info button. */
       #optional .tip > div { top:auto; bottom:25px; left:-90px; }
-      .tip p { margin:0; }
-      .tip p + b { display:block; margin-top:12px; }
+      .tip p { margin:4px 0 0; color:var(--muted); }
+      .about + .about { margin-top:12px; padding-top:12px; border-top:1px solid var(--line); }
+      .about ul { list-style:none; margin:6px 0; padding:0; }
+      .about li { display:flex; justify-content:space-between; padding:3px 0; }
+      .about li span { color:var(--muted); }
       .tip code { white-space:nowrap; }
       .entered { color:var(--muted); }
       .entered code { color:var(--text); border:1px solid var(--border); border-radius:5px; padding:3px 8px; margin-left:4px; font-size:14px; }
@@ -348,6 +351,9 @@
       /* ── Platforms and their fields ── */
 
       const ORGANIZATION = {id:'Organization', label:'Organization', placeholder:'your-org'};
+      // What a token needs: scopes as they are written, or permissions with their access level.
+      const FINE_GRAINED = ['Contents: Read', 'Metadata: Read', 'Pull requests: Read'];
+      const AZURE = ['Code: Read', 'Project and Team: Read'];
       const token = (info, label = 'Access token') => ({id:'AccessToken', label, secret:true, info});
 
       const platforms = {
@@ -355,8 +361,8 @@
           name:'GitHub.com', where:'Cloud', icon:'github', names:'Names',
           fields:[
             {id:'Users', label:'Username', placeholder:'your-github-login'},
-            token([['Classic token', 'Scope: `repo`. If the organization uses SAML SSO, authorize the token with Configure SSO.'],
-                   ['Fine-grained token', 'Contents: Read, Metadata: Read and Pull requests: Read, with the organization as resource owner.']]),
+            token([['Classic token', 'If the organization uses SAML SSO, authorize the token with Configure SSO.', ['repo']],
+                   ['Fine-grained token', 'Choose the organization as resource owner.', FINE_GRAINED]]),
             ORGANIZATION,
           ],
         },
@@ -364,7 +370,7 @@
           name:'GitHub Enterprise', where:'Your own server or GHE.com', icon:'github', names:'Names',
           fields:[
             {id:'Users', label:'Username', placeholder:'your-login'},
-            token([['Classic token', 'Scope: `repo`'], ['Fine-grained token', 'Contents: Read, Metadata: Read and Pull requests: Read']]),
+            token([['Classic token', '', ['repo']], ['Fine-grained token', '', FINE_GRAINED]]),
             ORGANIZATION,
             {id:'Url', label:'Server URL', placeholder:'https://github.yourcompany.com/',
              info:[['Your own server', '`github.mycompany.com`'], ['GHE.com with data residency', '`api.mycompany.ghe.com`']]},
@@ -374,7 +380,7 @@
           name:'GitLab', where:'gitlab.com or your own server', icon:'gitlab',
           fields:[
             {id:'Users', label:'Username', placeholder:'your-gitlab-login'},
-            token([['Token scopes', '`read_api` and `read_repository`']]),
+            token([['Token scopes', '', ['read_api', 'read_repository']]]),
             {id:'Organization', label:'Groups', placeholder:'All groups you can access', hint:'Names as in the group’s URL, separated by commas'},
             {id:'Url', label:'Server URL', placeholder:'https://gitlab.com/', value:'https://gitlab.com/', hint:'Change it for your own server'},
           ],
@@ -383,14 +389,14 @@
           name:'Bitbucket Cloud', where:'Cloud', icon:'bitbucket', names:'Slugs', project:true,
           fields:[
             {id:'Users', label:'Email address', placeholder:'you@example.com'},
-            token([['API token scopes', '`read:repository:bitbucket`, `read:project:bitbucket` and `read:pullrequest:bitbucket`']], 'API token'),
+            token([['API token scopes', '', ['read:repository:bitbucket', 'read:project:bitbucket', 'read:pullrequest:bitbucket']]], 'API token'),
             {id:'Workspace', label:'Workspace', placeholder:'my-workspace', hint:'The slug from its URL'},
           ],
         },
         BitBucketSRV: {
           name:'Bitbucket Data Center', where:'Your own server', icon:'bitbucket', names:'Slugs', project:true,
           fields:[
-            token([['HTTP access token', 'Project: Read and Repository: Read. It can be a personal, project or repository token.']]),
+            token([['HTTP access token', 'It can be a personal, project or repository token.', ['Project: Read', 'Repository: Read']]]),
             ORGANIZATION,
             {id:'Url', label:'Server URL', placeholder:'https://bitbucket.yourcompany.com/'},
           ],
@@ -398,14 +404,14 @@
         Azure: {
           name:'Azure DevOps', where:'Cloud', icon:'microsoft', names:'Names', project:true,
           fields:[
-            token([['Personal access token', 'Code: Read and Project and Team: Read. Create it for this organization only.']]),
+            token([['Personal access token', 'Create it for this organization only.', AZURE]]),
             ORGANIZATION,
           ],
         },
         AzureServer: {
           name:'Azure DevOps Server', where:'Your own server', icon:'microsoft', names:'Names', project:true,
           fields:[
-            token([['Personal access token', 'Code: Read and Project and Team: Read'],
+            token([['Personal access token', '', AZURE],
                    ['Password', 'Only to sign in with a Windows (NTLM) account, together with its username.']], 'Access token or password'),
             {id:'Users', label:'Windows username', placeholder:String.raw`DOMAIN\username`, hint:'Leave empty when using a token'},
             {id:'Organization', label:'Collection', placeholder:'DefaultCollection', value:'DefaultCollection',
@@ -483,8 +489,18 @@
         return el('span', {className:'tip'}, el('button', {type:'button', 'aria-label':'About ' + label}, 'i'), el('div', {role:'note'}, ...content));
       }
 
+      function infoPart(title, text, needs = []) {
+        const rows = needs.map(need => {
+          const [name, access] = need.split(': ');
+          return el('li', null, ...(access ? [name, el('span', null, access)] : [el('code', null, name)]));
+        });
+        return el('div', {className:'about'}, el('b', null, title),
+          rows.length ? el('ul', null, ...rows) : null,
+          text ? el('p', null, ...withCode(text)) : null);
+      }
+
       function field({id, label, info, about, hint, ...input}, control) {
-        const content = about || (info || []).flatMap(([title, text]) => [el('b', null, title), el('p', null, ...withCode(text))]);
+        const content = about || (info || []).map(part => infoPart(...part));
         const box = control || el('input', {type:'text', spellcheck:false, ...input});
         box.id = 'f-' + id;
         return el('div', {className:'field'},
