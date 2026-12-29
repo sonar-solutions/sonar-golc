@@ -24,7 +24,7 @@ func countPullRequests(t *testing.T, repos []ProjectBranch, respond http.Handler
 	}
 	window := utils.LastFullMonths(time.Date(2026, 12, 29, 0, 0, 0, 0, time.UTC))
 	config := map[string]interface{}{"Url": server.URL, "Baseapi": "rest/api/", "Apiver": "1.0", "AccessToken": "secret"}
-	return pullrequests.Start(pullrequests.NewTally(window, keys), CountPullRequests(config, repos)).Wait(30 * time.Second)
+	return pullrequests.Start(pullrequests.NewTally(window, keys), CountPullRequests(config, repos)).Wait()
 }
 
 func dcItem(created, updated, kind, name string) string {

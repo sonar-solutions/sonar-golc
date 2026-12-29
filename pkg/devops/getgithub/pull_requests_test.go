@@ -36,7 +36,7 @@ func countPullRequests(t *testing.T, names []string, respond http.HandlerFunc) (
 		repos, keys = append(repos, repo), append(keys, repo.Key())
 	}
 	config := map[string]interface{}{"Url": server.URL + "/", "AccessToken": "secret"}
-	return pullrequests.Start(pullrequests.NewTally(pullRequestWindow(), keys), CountPullRequests(config, repos)).Wait(30 * time.Second)
+	return pullrequests.Start(pullrequests.NewTally(pullRequestWindow(), keys), CountPullRequests(config, repos)).Wait()
 }
 
 func githubPage(next string, nodes ...string) string {

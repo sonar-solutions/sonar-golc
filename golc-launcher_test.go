@@ -115,7 +115,7 @@ func TestProgressUnderstandsTheScannersLog(t *testing.T) {
 
 func TestProgressSaysWhenOnlyPullRequestsAreLeft(t *testing.T) {
 	st := &scanProgress{phase: PhaseAnalyzing, current: 3, total: 3}
-	parseProgress("[2026-12-29 10:00:00] INFO ⏳ "+waitingForPullRequests+", at most 5 more minutes ...", st)
+	parseProgress("[2026-12-29 10:00:00] INFO ⏳ "+waitingForPullRequests+" ...", st)
 	if st.label != waitingForPullRequests || st.phase != PhaseAnalyzing || st.current != 3 {
 		t.Errorf("progress = %+v", st)
 	}

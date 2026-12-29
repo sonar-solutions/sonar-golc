@@ -1501,9 +1501,6 @@ func setupResultsDirectory(platform string) string {
 	return DestinationResult
 }
 
-// pullRequestWait is how much longer than the line count the pull request count may take.
-const pullRequestWait = 5 * time.Minute
-
 // startPullRequestCount counts the repositories' pull requests beside the clones. It starts
 // once the repositories and their branches are listed, so that it never takes API requests
 // away from the scan. It returns nil when the user turned it off.
@@ -1527,9 +1524,9 @@ func savePullRequestCount(run *pullrequests.Run, resultsDir string) {
 		return
 	}
 	if !run.Finished() {
-		logger.Infof("⏳ %s, at most %d more minutes ...", waitingForPullRequests, int(pullRequestWait.Minutes()))
+		logger.Infof("⏳ %s ...", waitingForPullRequests)
 	}
-	report, err := run.Wait(pullRequestWait)
+	report, err := run.Wait()
 	keys := slices.Collect(maps.Keys(report.Repositories))
 	summary := report.Summarize(keys)
 	if err != nil {

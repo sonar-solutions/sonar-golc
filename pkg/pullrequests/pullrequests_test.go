@@ -69,7 +69,7 @@ func TestRunKeepsWhatWasCountedBeforeItStopped(t *testing.T) {
 		tally.Done("a")
 		return errors.New("refused")
 	})
-	report, err := run.Wait(time.Minute)
+	report, err := run.Wait()
 	if err == nil || report.Repositories["a"].Unavailable != "" || report.Repositories["b"].Unavailable != "refused" {
 		t.Errorf("report = %+v, error = %v", report, err)
 	}
@@ -83,43 +83,24 @@ func TestRunCompletes(t *testing.T) {
 		tally.Done("a")
 		return nil
 	})
-	if report, err := run.Wait(time.Minute); err != nil || report.Repositories["a"].Unavailable != "" {
+	if report, err := run.Wait(); err != nil || report.Repositories["a"].Unavailable != "" {
 		t.Errorf("report = %+v, error = %v", report, err)
 	}
 }
 
-func TestRunGivesUpAfterTheLimit(t *testing.T) {
-	stopped := make(chan struct{})
-	run := Start(NewTally(window, []string{"a", "b"}), func(ctx context.Context, tally *Tally) error {
+func TestRunWaitsUntilTheCountIsOver(t *testing.T) {
+	release := make(chan struct{})
+	run := Start(NewTally(window, []string{"a"}), func(_ context.Context, tally *Tally) error {
+		<-release
 		tally.Done("a")
-		<-ctx.Done()
-		close(stopped)
-		return ctx.Err()
+		return nil
 	})
 	if run.Finished() {
 		t.Error("the run is finished while it is still counting")
 	}
-	report, err := run.Wait(50 * time.Millisecond)
-	if err == nil || report.Repositories["b"].Unavailable != OutOfTime {
+	close(release)
+	if report, err := run.Wait(); err != nil || report.Repositories["a"].Unavailable != "" || !run.Finished() {
 		t.Errorf("report = %+v, error = %v", report, err)
-	}
-	select {
-	case <-stopped:
-	case <-time.After(5 * time.Second):
-		t.Error("counting went on after the limit")
-	}
-}
-
-func TestRunThatFinishedIsNeverOutOfTime(t *testing.T) {
-	for range 50 {
-		run := Start(NewTally(window, []string{"a"}), func(_ context.Context, tally *Tally) error {
-			tally.Done("a")
-			return nil
-		})
-		<-run.finished
-		if _, err := run.Wait(0); err != nil {
-			t.Fatal(err)
-		}
 	}
 }
 

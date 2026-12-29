@@ -33,7 +33,7 @@ func countPullRequests(t *testing.T, respond http.HandlerFunc) (utils.PullReques
 	}
 	window := utils.LastFullMonths(time.Date(2026, 12, 29, 0, 0, 0, 0, time.UTC))
 	config := map[string]interface{}{"Url": server.URL + "/", "Organization": "DefaultCollection", "Users": "", "AccessToken": "secret"}
-	return pullrequests.Start(pullrequests.NewTally(window, keys), CountPullRequests(config, repos)).Wait(30 * time.Second)
+	return pullrequests.Start(pullrequests.NewTally(window, keys), CountPullRequests(config, repos)).Wait()
 }
 
 func azurePage(items ...string) string {

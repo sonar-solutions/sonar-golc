@@ -1,6 +1,6 @@
 // Package pullrequests counts the pull requests of the repositories being scanned, while
 // the scan clones them. The platforms' own packages read the pull requests; this one keeps
-// the counts, and stops the counting when a platform refuses it or it takes too long.
+// the counts, and stops the counting when a platform refuses it or cannot be reached.
 package pullrequests
 
 import (

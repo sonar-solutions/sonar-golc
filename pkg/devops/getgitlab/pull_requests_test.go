@@ -58,7 +58,7 @@ func countMergeRequestsOf(t *testing.T, repos []ProjectBranch, respond func(w ht
 	}
 	window := utils.LastFullMonths(time.Date(2026, 12, 29, 0, 0, 0, 0, time.UTC))
 	config := map[string]interface{}{"Url": server.URL, "AccessToken": "secret"}
-	return pullrequests.Start(pullrequests.NewTally(window, keys), CountPullRequests(config, repos)).Wait(30 * time.Second)
+	return pullrequests.Start(pullrequests.NewTally(window, keys), CountPullRequests(config, repos)).Wait()
 }
 
 func mergeRequestPage(next string, nodes ...string) string {

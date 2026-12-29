@@ -311,10 +311,10 @@ dashboard shows the monthly average, a chart of the 12 months and the average of
 - **Not available:** the pull requests of a repository could not be read, and the dashboard says
   why. It is never shown as zero, and the total is marked as incomplete.
 
-Counting runs beside the clones, or after them on Bitbucket Data Center, and sends few requests: many repositories are asked about at once
-where the platform allows it. If the platform refuses more requests, GoLC stops counting pull
-requests instead of waiting, and the lines of code are not affected. Once all the lines are counted,
-it waits at most 5 more minutes for the pull requests.
+Counting runs beside the clones, or after them on Bitbucket Data Center, and sends few requests:
+many repositories are asked about at once where the platform allows it. If the platform refuses more
+requests, GoLC stops counting pull requests instead of waiting, and the lines of code are not
+affected.
 
 On Bitbucket Cloud, repositories without changes in the period are not asked about, so a pull
 request opened there from an older branch or a fork is missed until it is merged.

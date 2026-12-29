@@ -2,9 +2,7 @@ package pullrequests
 
 import (
 	"context"
-	"errors"
 	"sync"
-	"time"
 
 	"github.com/SonarSource-Demos/sonar-golc/pkg/utils"
 )
@@ -13,9 +11,6 @@ import (
 // beside the clones, and platforms refuse clients that send too many at once.
 const Workers = 4
 
-// OutOfTime is why the repositories not reached in time have no count.
-const OutOfTime = "counting pull requests took too long"
-
 // CountFunc reads the pull requests of every repository into the tally. It returns an error
 // when it had to stop before the end.
 type CountFunc func(ctx context.Context, tally *Tally) error
@@ -23,18 +18,16 @@ type CountFunc func(ctx context.Context, tally *Tally) error
 // Run is a count in progress.
 type Run struct {
 	tally    *Tally
-	cancel   context.CancelFunc
 	finished chan struct{}
 	err      error // set before finished is closed
 }
 
 // Start begins counting beside the rest of the scan.
 func Start(tally *Tally, count CountFunc) *Run {
-	ctx, cancel := context.WithCancel(context.Background())
-	run := &Run{tally: tally, cancel: cancel, finished: make(chan struct{})}
+	run := &Run{tally: tally, finished: make(chan struct{})}
 	go func() {
 		defer close(run.finished)
-		run.err = count(ctx, tally)
+		run.err = count(context.Background(), tally)
 	}()
 	return run
 }
@@ -49,20 +42,11 @@ func (r *Run) Finished() bool {
 	}
 }
 
-// Wait returns the counts, giving the count at most limit to finish. The error says why
-// some repositories have none, and is nil when the count reached every one of them.
-func (r *Run) Wait(limit time.Duration) (utils.PullRequestReport, error) {
-	defer r.cancel()
-	timer := time.NewTimer(limit)
-	defer timer.Stop()
-	select {
-	case <-r.finished:
-	case <-timer.C:
-		// Both may be ready, and select then picks either.
-		if !r.Finished() {
-			return r.tally.report(OutOfTime), errors.New(OutOfTime)
-		}
-	}
+// Wait returns the counts once the count is over. It has no time limit, and needs none: each
+// request has one, and the count ends by itself when the platform refuses it or is down. The
+// error says why some repositories have no count, and is nil when all were reached.
+func (r *Run) Wait() (utils.PullRequestReport, error) {
+	<-r.finished
 	if r.err != nil {
 		return r.tally.report(r.err.Error()), r.err
 	}

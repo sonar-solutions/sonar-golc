@@ -23,7 +23,7 @@ func countPullRequests(t *testing.T, repos []ProjectBranch, respond http.Handler
 	}
 	window := utils.LastFullMonths(time.Date(2026, 12, 29, 0, 0, 0, 0, time.UTC))
 	config := map[string]interface{}{"Url": server.URL, "Apiver": "2.0", "Workspace": "acme", "Users": "", "AccessToken": "secret"}
-	return pullrequests.Start(pullrequests.NewTally(window, keys), CountPullRequests(config, repos)).Wait(30 * time.Second)
+	return pullrequests.Start(pullrequests.NewTally(window, keys), CountPullRequests(config, repos)).Wait()
 }
 
 func bitbucketItem(created, author string) string {
