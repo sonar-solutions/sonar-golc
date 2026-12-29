@@ -42,6 +42,11 @@
       dialog li { display:flex; justify-content:space-between; gap:12px; padding:4px 8px 4px 0; border-bottom:1px solid var(--line); font-size:13px; }
       dialog li span { overflow-wrap:anywhere; }
       dialog li em { white-space:nowrap; }
+      /* Makes room for the last columns. The percentage says the same as the bar. */
+      @media (max-width:1400px) {
+        .share .track { display:none; }
+        .langs { white-space:normal; }
+      }
       @media (max-width:900px) {
         .top { flex-direction:column; gap:12px; }
         .steps { max-width:none; margin:0; }
