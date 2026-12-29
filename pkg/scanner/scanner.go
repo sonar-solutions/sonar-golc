@@ -194,7 +194,18 @@ func (sc *Scanner) scanFile(file analyzer.FileMetadata) (scanResult, error) {
 	}
 	defer f.Close()
 
-	if err := sc.countLines(file, f, &result); err != nil {
+	text, err := decodeText(f)
+	if err != nil {
+		return result, err
+	}
+
+	if sc.SupportedLanguages[file.Language].PythonSyntax {
+		source, err := io.ReadAll(text)
+		if err != nil {
+			return result, err
+		}
+		countPython(string(source), true, &result)
+	} else if err := sc.countLines(file, text, &result); err != nil {
 		return result, err
 	}
 

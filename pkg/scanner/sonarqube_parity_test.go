@@ -1,10 +1,13 @@
 package scanner
 
 import (
+	"encoding/binary"
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"unicode/utf16"
 
 	"github.com/SonarSource-Demos/sonar-golc/assets"
 	"github.com/SonarSource-Demos/sonar-golc/pkg/analyzer"
@@ -71,6 +74,9 @@ resource sa 'Microsoft.Storage/storageAccounts@2023-01-01' = {
 	parityApex    = "public class Foo {\n  Integer x = 1;\n}\n"
 	parityJenkins = "pipeline {\n  agent any\n}\n"
 	parityDocker  = "# comment\nFROM alpine:3.20\n\nRUN apk add --no-cache curl\nCOPY . /app\nCMD [\"sh\"]\n"
+
+	parityGradleKts = "plugins {\n  kotlin(\"jvm\")\n}\n"
+	parityUTF16SQL  = "-- comment\n\n/* block\n   comment */\nCREATE TABLE t (\n  id INT\n);\n\nSELECT id FROM t; -- trailing\n"
 
 	parityMuleXML = `<?xml version="1.0" encoding="UTF-8"?>
 <mule xmlns="http://www.mulesoft.org/schema/mule/core"
@@ -193,6 +199,17 @@ func pythonMetadata(language string) map[string]any {
 	}
 }
 
+// parityUTF16 encodes text as UTF-16 with its byte order mark.
+func parityUTF16(order binary.ByteOrder, text string) string {
+	data := []byte{}
+	for _, unit := range utf16.Encode([]rune("\ufeff" + text)) {
+		data = append(data, 0, 0)
+		order.PutUint16(data[len(data)-2:], unit)
+	}
+
+	return string(data)
+}
+
 func TestCountsMatchSonarQubeNcloc(t *testing.T) {
 	analysis := parityNotebook(t, pythonMetadata("python"),
 		markdownCell([]string{"# Title\n", "\n", "Some prose.\n"}),
@@ -236,6 +253,17 @@ func TestCountsMatchSonarQubeNcloc(t *testing.T) {
 			codeCell([]string{"x <- 1\n", "print(x)"})), "IPython Notebooks", 0},
 		{"nb/julia.ipynb", parityNotebook(t, pythonMetadata("julia"), codeCell(twoLines)), "IPython Notebooks", 0},
 		{"nb/broken.ipynb", `{"cells": [`, "IPython Notebooks", 0},
+		// A string at the top of a cell is code; only a function's docstring is not.
+		{"nb/docstrings.ipynb", parityNotebook(t, pythonMetadata("python"),
+			codeCell([]string{"\"\"\"module\n", "doc\"\"\"\n", "x = 1"}),
+			codeCell([]string{"\"\"\"second cell\n", "string\"\"\"\n", "y = 2"}),
+			codeCell([]string{"def f():\n", "    \"\"\"doc\"\"\"\n", "    return \"\"\"a\n", "b\"\"\""}),
+		), "IPython Notebooks", 9},
+		// Measured on SonarQube Server 2026.6 Data Center, 2026-12-29.
+		{"utf16/little.sql", parityUTF16(binary.LittleEndian, strings.ReplaceAll(parityUTF16SQL, "\n", "\r\n")), "PL/SQL", 4},
+		{"utf16/big.sql", parityUTF16(binary.BigEndian, parityUTF16SQL), "PL/SQL", 4},
+		{"utf16/little.py", parityUTF16(binary.LittleEndian, "\"\"\"doc\"\"\"\nx = 1\n"), "Python", 1},
+		{"kotlin/A.kt", "val x = 1\n", "Kotlin", 1},
 
 		// SonarQube matches suffixes regardless of case.
 		{"case/Upper.PY", "x = 1\nprint(x)\n", "Python", 2},
@@ -287,6 +315,10 @@ func TestCountsMatchSonarQubeNcloc(t *testing.T) {
 		{path: "docker13/DOCKERFILE", content: parityDocker},
 		{path: "case/upper.RMD", content: parityRMarkdown},
 		// Not in SonarQube's default suffixes.
+		{path: "kotlin/build.gradle.kts", content: parityGradleKts},
+		{path: "kotlin/settings.gradle.kts", content: parityGradleKts},
+		{path: "kotlin/conventions.gradle.kts", content: parityGradleKts},
+		{path: "kotlin/script.kts", content: "println(\"hi\")\nval x = 1\n"},
 		{path: "shell/t.zsh", content: parityShell},
 		{path: "shell/t.ksh", content: parityShell},
 		{path: "shell/t.fish", content: parityShell},

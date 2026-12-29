@@ -58,12 +58,11 @@ func (sc *Scanner) scanNotebook(file analyzer.FileMetadata) (scanResult, error) 
 		return result, nil
 	}
 
-	// Each cell is counted on its own so that an unclosed block comment in one cell cannot
-	// swallow the cells after it.
+	// Each cell is counted on its own so that an unclosed string in one cell cannot swallow
+	// the cells after it. A string at the top of a cell is code, even in the first cell:
+	// SonarQube finds docstrings in a notebook's functions and classes only.
 	for _, cell := range cells {
-		if err := sc.countLines(file, strings.NewReader(cell), &result); err != nil {
-			return result, err
-		}
+		countPython(cell, false, &result)
 	}
 
 	result.Lines = result.CodeLines + result.BlankLines + result.Comments

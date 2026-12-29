@@ -345,7 +345,7 @@ JavaScript         | .vue                                     |                 
 JCL                | .jcl                                     | //*             |
 JSON               | .json                                    |                 |
 JSP                | .jsp, .jspf, .jspx                       |                 | <%-- --%>, <!-- -->
-Kotlin             | .kt, .kts                                | //              | /* */
+Kotlin             | .kt                                      | //              | /* */
 Objective-C        | .m                                       | //              | /* */
 PHP                | .php, .php3, .php4, .php5, .phtml, .inc  | //, #           | /* */
 PL/I               | .pli                                     |                 | /* */
@@ -391,8 +391,11 @@ YAML               | .yaml, .yml                              | #               
 > lines in its code cells, as SonarQube does, and nothing for markdown, outputs or a
 > notebook in a language other than Python.
 >
-> **R Markdown (`.Rmd`) is not counted**, because SonarQube reports no lines of code for
-> it either.
+> **Python docstrings are comments**, as in SonarQube. Any other triple-quoted string is
+> code, blank lines inside it included.
+>
+> **R Markdown (`.Rmd`) and Kotlin scripts (`.kts`, such as `build.gradle.kts`) are not
+> counted**, because SonarQube reports no lines of code for them either.
 >
 > **Jenkins pipelines count as Groovy**: `Jenkinsfile` and names ending in it with no dot,
 > such as `myJenkinsfile` or `release-Jenkinsfile`. As in SonarQube, `build.Jenkinsfile`
