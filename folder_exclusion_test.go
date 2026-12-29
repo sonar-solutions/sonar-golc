@@ -84,13 +84,13 @@ func TestLeavingAFolderOutRecountsEverything(t *testing.T) {
 
 	out := renderTemplate(t, pd)
 	for _, want := range []string{"1 folder in keep.", "600 lines less than the full scan, which was 1.25K.",
-		`<a href="/repository/keep/main">Review</a>`, "1 folder left out"} {
+		`<a href="/repository/acme__keep__main">Review</a>`, "1 folder left out"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("results page missing %q", want)
 		}
 	}
 
-	detail, err := getRepositoryDetailData(repoKeep, branchMain)
+	detail, err := getRepositoryDetailData(keyKeep)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,50 +110,22 @@ func TestFolderSelectionReachesTheReports(t *testing.T) {
 	setupFolderFixture(t)
 	leaveOut(t, "vendor")
 
-	rec := httptest.NewRecorder()
-	handleReport(rec, httptest.NewRequest(http.MethodGet, "/reports/"+reportGlobalCustomized, nil))
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Header().Get("Content-Disposition"), "GlobalReport_selection.pdf") {
-		t.Fatalf("status %d, disposition %q", rec.Code, rec.Header().Get("Content-Disposition"))
-	}
-	pdf := pdfText(t, customizedVariant.globalPDFPath())
+	pdf := readReport(t, reportPDF)
 	for _, want := range []string{"650", "Folders Left Out (1)", "vendor", "LOC LEFT OUT"} {
 		if !strings.Contains(pdf, want) {
 			t.Errorf("PDF missing %q", want)
 		}
 	}
-	csv, err := os.ReadFile(customizedVariant.summaryCSVPath())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(csv), "keep,main,520,55,65,400,Go,400") {
+	csv := readReport(t, reportCSV)
+	if !strings.Contains(csv, "keep,main,520,55,65,400,Go,400") {
 		t.Errorf("CSV does not leave the folder out:\n%s", csv)
 	}
 
-	// The full scan is not affected.
-	if err := ensureReports(fullScanVariant); err != nil {
-		t.Fatal(err)
-	}
-	if full := pdfText(t, fullScanVariant.globalPDFPath()); !strings.Contains(full, rawTotalLOC) || strings.Contains(full, "Folders Left Out") {
-		t.Error("the full-scan PDF should count every folder")
-	}
-
-	// Another folder makes the cached report stale.
-	before := reportStamp(customizedVariant, nil, utils.LoadLanguageExclusion(resultsBaseDir))
-	if _, err := applyRepoFolderChange(RepoFolderRequest{Key: keyKeep, Folder: "vendor", Counted: counted(true)}); err != nil {
-		t.Fatal(err)
-	}
-	leaveOut(t, "vendor/lib")
-	if before == reportStamp(customizedVariant, nil, utils.LoadLanguageExclusion(resultsBaseDir)) {
-		t.Error("a different folder should give the report a different stamp")
-	}
 }
 
 func TestPuttingAFolderBackReturnsToTheFullScan(t *testing.T) {
 	setupFolderFixture(t)
 	leaveOut(t, "vendor")
-	if err := ensureReports(customizedVariant); err != nil {
-		t.Fatal(err)
-	}
 	if _, err := applyRepoFolderChange(RepoFolderRequest{Key: keyKeep, Folder: "vendor", Counted: counted(true)}); err != nil {
 		t.Fatal(err)
 	}
@@ -161,8 +133,8 @@ func TestPuttingAFolderBackReturnsToTheFullScan(t *testing.T) {
 	if pd.SelectionActive || pd.GlobalReport.TotalLinesOfCode != rawTotalLOC {
 		t.Errorf("active %v, total %s; want the full scan again", pd.SelectionActive, pd.GlobalReport.TotalLinesOfCode)
 	}
-	if _, err := os.Stat(customizedReportsDir); !os.IsNotExist(err) {
-		t.Error("the reports of the old selection should be gone")
+	if full := readReport(t, reportPDF); !strings.Contains(full, rawTotalLOC) || strings.Contains(full, "Folders Left Out") {
+		t.Error("the PDF should count every folder again")
 	}
 }
 

@@ -4,7 +4,6 @@
 package main
 
 import (
-	"archive/zip"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -34,6 +33,7 @@ func TestMain(m *testing.M) {
 
 // Constants to avoid duplicating string literals (SonarQube maintainability)
 const (
+	errFailedToCreateTempDir = "Failed to create temp dir: %v"
 	errFailedToCreateLogsDir = "Failed to create Logs dir: %v"
 	testConfigJSON           = "test_config.json"
 	testResultsDir           = "Results"
@@ -217,135 +217,6 @@ func TestConfigFunctions(t *testing.T) {
 		result = parseJSONFile(invalidJSONFile, testRepoName)
 		if result != 0 {
 			t.Errorf("parseJSONFile should return 0 for invalid JSON, got: %d", result)
-		}
-	})
-}
-
-// TestBackupFunctions tests backup-related functions
-func TestBackupFunctions(t *testing.T) {
-	tempDir, err := os.MkdirTemp("", "test_backup_*")
-	if err != nil {
-		t.Fatalf(errFailedToCreateTempDir, err)
-	}
-	defer os.RemoveAll(tempDir)
-
-	originalWd, _ := os.Getwd()
-	defer os.Chdir(originalWd)
-	os.Chdir(tempDir)
-
-	err = os.MkdirAll(testLogsDir, 0755)
-	if err != nil {
-		t.Fatalf(errFailedToCreateLogsDir, err)
-	}
-
-	t.Run("generateBackupFilePath function", func(t *testing.T) {
-		sourceDir := testBackupSource
-		backupDir := "backup"
-
-		result := generateBackupFilePath(sourceDir, backupDir)
-
-		if !strings.Contains(result, sourceDir) {
-			t.Errorf("generateBackupFilePath should contain source dir name: %s", result)
-		}
-
-		if !strings.HasSuffix(result, ".zip") {
-			t.Errorf("generateBackupFilePath should end with .zip: %s", result)
-		}
-
-		if !strings.Contains(result, backupDir) {
-			t.Errorf("generateBackupFilePath should be in backup directory: %s", result)
-		}
-	})
-
-	t.Run("createBackupDirectory function", func(t *testing.T) {
-		backupDir := "test_backup_dir"
-
-		err := createBackupDirectory(backupDir)
-		if err != nil {
-			t.Errorf("createBackupDirectory failed: %v", err)
-		}
-
-		// Verify directory was created
-		if _, err := os.Stat(backupDir); os.IsNotExist(err) {
-			t.Error("createBackupDirectory should create the directory")
-		}
-
-		// Test with existing directory (should not fail)
-		err = createBackupDirectory(backupDir)
-		if err != nil {
-			t.Errorf("createBackupDirectory should handle existing directory: %v", err)
-		}
-	})
-
-	t.Run("ZipDirectory function", func(t *testing.T) {
-		// Create source directory with files
-		sourceDir := testBackupSource
-		err := os.MkdirAll(sourceDir, 0755)
-		if err != nil {
-			t.Fatalf("Failed to create source directory: %v", err)
-		}
-
-		// Create test files
-		testFile1 := filepath.Join(sourceDir, "test1.txt")
-		testFile2 := filepath.Join(sourceDir, "test2.txt")
-		err = os.WriteFile(testFile1, []byte("test content 1"), 0644)
-		if err != nil {
-			t.Fatalf("Failed to create test file 1: %v", err)
-		}
-		err = os.WriteFile(testFile2, []byte("test content 2"), 0644)
-		if err != nil {
-			t.Fatalf("Failed to create test file 2: %v", err)
-		}
-
-		targetZip := testBackupTarget
-		err = ZipDirectory(sourceDir, targetZip)
-		if err != nil {
-			t.Errorf("ZipDirectory failed: %v", err)
-		}
-
-		// Verify zip file was created
-		if _, err := os.Stat(targetZip); os.IsNotExist(err) {
-			t.Error("ZipDirectory should create zip file")
-		}
-
-		// Verify zip file contents
-		zipReader, err := zip.OpenReader(targetZip)
-		if err != nil {
-			t.Errorf("Failed to open zip file: %v", err)
-		} else {
-			defer zipReader.Close()
-
-			if len(zipReader.File) < 2 {
-				t.Errorf("Zip should contain at least 2 files, got: %d", len(zipReader.File))
-			}
-		}
-	})
-
-	t.Run("createBackup function", func(t *testing.T) {
-		// Create source directory
-		sourceDir := "backup_test_source"
-		err := os.MkdirAll(sourceDir, 0755)
-		if err != nil {
-			t.Fatalf("Failed to create source directory: %v", err)
-		}
-
-		// Create test file
-		testFile := filepath.Join(sourceDir, "test.txt")
-		err = os.WriteFile(testFile, []byte("test content"), 0644)
-		if err != nil {
-			t.Fatalf("Failed to create test file: %v", err)
-		}
-
-		pwd, _ := os.Getwd()
-		err = createBackup(sourceDir, pwd)
-		if err != nil {
-			t.Errorf("createBackup failed: %v", err)
-		}
-
-		// Verify backup directory and file were created
-		savesDir := filepath.Join(pwd, "Saves")
-		if _, err := os.Stat(savesDir); os.IsNotExist(err) {
-			t.Error("createBackup should create Saves directory")
 		}
 	})
 }

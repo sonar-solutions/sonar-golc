@@ -138,7 +138,7 @@ func FindRepository(baseResultsDir, key string) (PlatformSpec, ProjectBranch, er
 	if err := json.Unmarshal(inventory, &analysis); err != nil {
 		return PlatformSpec{}, ProjectBranch{}, err
 	}
-	for _, branch := range PreferredBranches(analysis.ProjectBranches) {
+	for _, branch := range spec.PreferredBranches(analysis.ProjectBranches) {
 		if spec.DeselectionKey(branch) == key {
 			return spec, branch, nil
 		}

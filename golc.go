@@ -4,12 +4,10 @@
 package main
 
 import (
-	"archive/zip"
 	"bufio"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -145,10 +143,6 @@ var directoriesToCreate = []string{
 	directoryconf,
 	"/byfile-report",
 	"/bylanguage-report",
-	"/byfile-report/csv-report",
-	"/byfile-report/pdf-report",
-	"/bylanguage-report/csv-report",
-	"/bylanguage-report/pdf-report",
 }
 
 // configVersionCompatible reports whether a config file's declared version can be used by
@@ -310,127 +304,6 @@ func extractDomain(url string) string {
 
 	// Otherwise, return the entire url (in case there is no "/")
 	return url
-}
-
-// Create a Bakup File for Result directory
-func createBackup(sourceDir, pwd string) error {
-	backupDir := filepath.Join(pwd, "Saves")
-	backupFilePath := generateBackupFilePath(sourceDir, backupDir)
-
-	if err := createBackupDirectory(backupDir); err != nil {
-		return err
-	}
-
-	if err := ZipDirectory(sourceDir, backupFilePath); err != nil {
-		return err
-	}
-
-	logger.Infof("✅ Backup created successfully:%s", backupFilePath)
-	return nil
-}
-
-func ZipDirectory(source, target string) error {
-	// Création du fichier zip
-	zipFile, err := os.Create(target)
-	if err != nil {
-		return err
-	}
-	defer zipFile.Close()
-
-	// Création d'un nouvel archive zip
-	zipWriter := zip.NewWriter(zipFile)
-	defer zipWriter.Close()
-
-	// Parcours du répertoire source
-	return filepath.Walk(source, func(file string, fi os.FileInfo, err error) error {
-		if err != nil {
-			return err
-		}
-
-		// On construit le chemin relatif pour le zip
-		relativePath, err := filepath.Rel(filepath.Dir(source), file)
-		if err != nil {
-			return err
-		}
-
-		if fi.IsDir() {
-			// Ajouter le répertoire au zip
-			_, err := zipWriter.Create(relativePath + "/")
-			return err
-		}
-
-		// Ouvrir le fichier à zipper
-		fileToZip, err := os.Open(file)
-		if err != nil {
-			return err
-		}
-		defer fileToZip.Close()
-
-		// Créer une entrée dans le zip
-		writer, err := zipWriter.Create(relativePath)
-		if err != nil {
-			return err
-		}
-
-		// Copier le contenu du fichier dans l'entrée zip
-		_, err = io.Copy(writer, fileToZip)
-		return err
-	})
-}
-
-// Generate Backup File Name
-func generateBackupFilePath(sourceDir, backupDir string) string {
-	backupFileName := fmt.Sprintf("%s_%s.zip", filepath.Base(sourceDir), time.Now().Format("2006-01-02_15-04-05"))
-	return filepath.Join(backupDir, backupFileName)
-}
-
-// Create a backup Directory
-func createBackupDirectory(backupDir string) error {
-	if _, err := os.Stat(backupDir); os.IsNotExist(err) {
-		if err := os.MkdirAll(backupDir, 0755); err != nil {
-			return fmt.Errorf("error creating backup directory: %s", err)
-		}
-	}
-	return nil
-}
-
-// Add Files in backup
-func addFilesToBackup(sourceDir string, zipWriter *zip.Writer) error {
-	return filepath.Walk(sourceDir, func(path string, info os.FileInfo, err error) error {
-		if err != nil {
-			return err
-		}
-		if path == sourceDir {
-			return nil
-		}
-		relPath, err := filepath.Rel(sourceDir, path)
-		if err != nil {
-			return err
-		}
-		if err := addFileToZip(path, relPath, info, zipWriter); err != nil {
-			return err
-		}
-		return nil
-	})
-}
-
-func addFileToZip(filePath, relPath string, fileInfo os.FileInfo, zipWriter *zip.Writer) error {
-	zipFile, err := zipWriter.Create(relPath)
-	if err != nil {
-		return err
-	}
-	if !fileInfo.IsDir() {
-		file, err := os.Open(filePath)
-		if err != nil {
-			return err
-		}
-		defer file.Close()
-		_, err = io.Copy(zipFile, file)
-		if err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 // Generic function to analyze repositories
@@ -1051,7 +924,7 @@ func analyseGitlabRepo(project interface{}, DestinationResult string, platformCo
 	domain := extractDomain(platformConfig["Url"].(string))
 
 	params := RepoParams{
-		ProjectKey:   p.Org,
+		ProjectKey:   utils.GitLabGroup(p.Org, p.Namespace),
 		Namespace:    p.Namespace,
 		RepoSlug:     p.RepoSlug,
 		MainBranch:   p.MainBranch,
@@ -1117,8 +990,8 @@ func performRepoAnalysis(params RepoParams, DestinationResult string, spin *spin
 	// Always use a consistent filename pattern so downstream parsing works across platforms.
 	// Format: Result_<OrgOrProjectKey>__<RepoSlug>__<Branch>
 	// The double-underscore field separator keeps `_` free to appear inside any component
-	// (GitLab group names, repo slugs, branch names like feat_xyz), so the parser in
-	// pkg/reporter/pdf can recover all three fields unambiguously.
+	// (GitLab group names, repo slugs, branch names like feat_xyz), so
+	// utils.ParseResultFileName can recover all three fields unambiguously.
 	outputFileName := fmt.Sprintf("Result_%s__%s__%s", params.ProjectKey, params.RepoSlug, params.MainBranch)
 	// Two projects can hold a repository of the same name, so the project is part of it.
 	name := params.ProjectKey + "/" + params.RepoSlug
@@ -1674,26 +1547,15 @@ func runGolcInProcess(platform string) {
 	}
 
 	var maxTotalCodeLines int
-	var maxProject, maxRepo string
+	var maxRepo string
 	var NumberRepos int
 	var startTime time.Time
 	var ListDirectory []string
 	var ListExclusion []string
-	var message0, message1, message2, message3, message4, message5 string
 
 	// Setup results directory
 	DestinationResult := setupResultsDirectory(platform)
 	fmt.Printf("\n")
-
-	// Create Global Report File
-
-	GlobalReport := DestinationResult + "/GlobalReport.txt"
-	file, err := os.Create(GlobalReport)
-	if err != nil {
-		logger.Errorf("❌ Error creating file:%v", err)
-		return
-	}
-	defer file.Close()
 
 	/*---------------------------------- Select type of DevOps Platform ----------------------------------------------------*/
 
@@ -1934,7 +1796,6 @@ func runGolcInProcess(platform string) {
 
 	totalCodeLinesSum := aggregate.TotalCodeLines
 	maxTotalCodeLines = aggregate.MaxCodeLines
-	maxProject = aggregate.MaxProject
 	maxRepo = aggregate.MaxRepo
 	// Every other platform already knows its repository count from the analysis
 	// phase; the file platform only learns it here, from the result files.
@@ -1974,18 +1835,9 @@ func runGolcInProcess(platform string) {
 		logger.Errorf("❌ Error during JSON encoding in Gobal Report:%v", err)
 		return
 	}
-	// Created Global Result json file
-	file1, err := os.Create("Results/GlobalReport.json")
-	if err != nil {
-		logger.Errorf("❌ Error during file creation Gobal Report:%v", err)
-		return
-	}
-	defer file.Close()
-
-	_, err = file1.Write(jsonData)
-	if err != nil {
-		logger.Errorf("❌ Error writing to file:%v", err)
-		return
+	if err := os.WriteFile("Results/GlobalReport.json", jsonData, 0644); err != nil {
+		logger.Errorf("❌ Error writing the global results: %v", err)
+		exitGolc(1)
 	}
 	spin.Stop()
 
@@ -1995,8 +1847,8 @@ func runGolcInProcess(platform string) {
 	// A repository selection made on the results page belongs to the run it was made
 	// against. This run rediscovered the repositories from scratch, so carrying the
 	// old selection over would silently drop repositories from the new totals — and
-	// possibly name repositories this scan never saw. Clear it before the reports are
-	// built so a fresh analysis always reports the whole scan.
+	// possibly name repositories this scan never saw. Clear it so a fresh analysis always
+	// reports the whole scan.
 	if err := utils.ClearDeselectedRepos(baseResultsDir); err != nil {
 		logger.Errorf("❌ Error clearing repository selection: %v", err)
 	}
@@ -2006,17 +1858,9 @@ func runGolcInProcess(platform string) {
 		logger.Errorf("❌ Error clearing language selection: %v", err)
 	}
 
-	// Generated Global Report (walks the directory for Result_* files)
-	// Pass the base Results directory for consistency across platforms.
-	err = utils.CreateGlobalReport(baseResultsDir)
-	if err != nil {
-		logger.Errorf("❌ Error creating global report: %v", err)
-		exitGolc(1)
-	}
-
-	err = utils.GenerateRepositorySummaryReports(baseResultsDir)
-	if err != nil {
-		logger.Errorf("❌ Error creating repository summary reports: %v", err)
+	// The scan is complete without them: the results page builds its own on request.
+	if err := utils.WriteFullScanReports(baseResultsDir); err != nil {
+		logger.Errorf("❌ Error writing the full-scan reports: %v", err)
 	}
 
 	fmt.Printf("\n")
@@ -2028,38 +1872,13 @@ func runGolcInProcess(platform string) {
 	minutes := int(duration.Minutes()) % 60
 	seconds := int(duration.Seconds()) % 60
 
-	if platformConfig["DevOps"].(string) != "file" {
-		message0 = fmt.Sprintf("✅ Number of Repository analyzed in Organization <%s> is %d ", platformConfig["Organization"].(string), NumberRepos)
-		message1 = fmt.Sprintf("✅ The repository with the largest line of code is in project <%s> the repo name is <%s> with <%s> lines of code", maxProject, maxRepo, maxTotalCodeLines1)
-		message2 = fmt.Sprintf("✅ The total sum of lines of code in Organization <%s> is : %s Lines of Code\n", platformConfig["Organization"].(string), totalCodeLinesSum1)
-		message4 = fmt.Sprintf("✅ Time elapsed : %02d:%02d:%02d\n", hours, minutes, seconds)
-		message3 = message0 + message1 + message2
-		message5 = message3 + message4
-
-	} else {
-		message0 = fmt.Sprintf("✅ Number of Directory analyzed in Organization <%s> is %d ", platformConfig["Organization"].(string), NumberRepos)
-		message2 = fmt.Sprintf("✅ The total sum of lines of code in Organization <%s> is : %s Lines of Code\n", platformConfig["Organization"].(string), totalCodeLinesSum1)
-		message4 = fmt.Sprintf("✅ Time elapsed : %02d:%02d:%02d\n", hours, minutes, seconds)
-		message3 = message0 + message2
-		message5 = message3 + message4
-
+	unit := "Repository"
+	if isFilePlatform {
+		unit = "Directory"
 	}
-
-	// Old logger infos
-	/*fmt.Println(message3)
-	fmt.Println("\n✅ Reports are located in the <'Results'> directory")
-	fmt.Println(message4)*/
-
-	logger.Info(message0)
-	logger.Info(message2)
-	logger.Infof("✅ Reports are located in the <'Results'> directory")
-	logger.Info(message4)
-
-	// Write message in Gobal Report File
-	_, err = file.WriteString(message5)
-	if err != nil {
-		logger.Errorf("❌ Error writing to file:%v", err)
-		return
-	}
-
+	organization := platformConfig["Organization"].(string)
+	logger.Infof("✅ Number of %s analyzed in Organization <%s> is %d ", unit, organization, NumberRepos)
+	logger.Infof("✅ The total sum of lines of code in Organization <%s> is : %s Lines of Code\n", organization, totalCodeLinesSum1)
+	logger.Info("✅ The PDF and CSV of the full scan are in the Results folder. Open the results to review them and leave out what should not count")
+	logger.Infof("✅ Time elapsed : %02d:%02d:%02d\n", hours, minutes, seconds)
 }

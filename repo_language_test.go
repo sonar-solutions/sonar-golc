@@ -182,7 +182,7 @@ func TestExcludingTheLastLanguageAsksToDeselect(t *testing.T) {
 	}
 
 	// Its detail page says so.
-	detail, err := getRepositoryDetailData(repoKeep, branchMain)
+	detail, err := getRepositoryDetailData(keyKeep)
 	if err != nil {
 		t.Fatalf("getRepositoryDetailData: %v", err)
 	}
@@ -238,27 +238,11 @@ func TestGlobalToggleKeepsRepoExclusions(t *testing.T) {
 func TestRepoLanguageExclusionProducesSelectionReports(t *testing.T) {
 	setupLanguageFixture(t)
 
-	if rec := serveReport(t, reportGlobal); rec.Code != http.StatusOK {
-		t.Fatalf("full scan request failed: %d", rec.Code)
-	}
-	before, _ := os.ReadFile(fullScanVariant.globalPDFPath())
-
 	if _, err := applyRepoLanguageChange(RepoLanguageRequest{Key: keyKeep, Language: "Kubernetes", Counted: counted(false)}); err != nil {
 		t.Fatalf(msgApplyRepoLanguage, err)
 	}
 
-	if rec := serveReport(t, reportGlobal); rec.Code != http.StatusOK {
-		t.Fatalf("full scan request failed: %d", rec.Code)
-	}
-	after, _ := os.ReadFile(fullScanVariant.globalPDFPath())
-	if !bytes.Equal(before, after) {
-		t.Error("a per-repository exclusion must leave the full-scan report alone")
-	}
-
-	if rec := serveReport(t, reportGlobalCustomized); rec.Code != http.StatusOK {
-		t.Fatalf("selection request failed: %d", rec.Code)
-	}
-	text := pdfText(t, customizedVariant.globalPDFPath())
+	text := readReport(t, reportPDF)
 	for _, want := range []string{utils.FormatCodeLines(1250), "Per-repository Language Exclusions (1)", repoKeep, "Kubernetes",
 		"1 repository also excludes languages of its own."} {
 		if !strings.Contains(text, want) {
@@ -266,11 +250,8 @@ func TestRepoLanguageExclusionProducesSelectionReports(t *testing.T) {
 		}
 	}
 
-	if rec := serveReport(t, "repository-summary-customized.csv"); rec.Code != http.StatusOK {
-		t.Fatalf("selection CSV request failed: %d", rec.Code)
-	}
-	csv, _ := os.ReadFile(customizedVariant.summaryCSVPath())
-	if !strings.Contains(string(csv), ",1000,Go,1000,") || strings.Contains(string(csv), "Kubernetes") {
+	csv := readReport(t, reportCSV)
+	if !strings.Contains(csv, ",1000,Go,1000,") || strings.Contains(csv, "Kubernetes") {
 		t.Errorf("selection CSV should count keep at 1000 with Go its only language:\n%s", csv)
 	}
 
@@ -314,7 +295,7 @@ func TestRepositoryDetailOffersLanguageSwitches(t *testing.T) {
 		t.Fatalf(msgApplyRepoLanguage, err)
 	}
 
-	detail, err := getRepositoryDetailData(repoKeep, branchMain)
+	detail, err := getRepositoryDetailData(keyKeep)
 	if err != nil {
 		t.Fatalf("getRepositoryDetailData: %v", err)
 	}
@@ -434,9 +415,6 @@ func TestResetReturnsEverySelectionToTheFullScan(t *testing.T) {
 		t.Errorf("after reset: total %q, selection active %v; want %q and none",
 			pd.GlobalReport.TotalLinesOfCode, pd.SelectionActive, defaultLanguagesLOC)
 	}
-	if _, err := os.Stat(customizedVariant.globalPDFPath()); !os.IsNotExist(err) {
-		t.Errorf("reset should remove the selection reports (err=%v)", err)
-	}
 
 	rec = httptest.NewRecorder()
 	handleResetSelection(rec, httptest.NewRequest(http.MethodGet, "/api/reset-selection", nil))
@@ -492,7 +470,7 @@ func TestDeselectedRowShowsZeroAndEveryLanguageOff(t *testing.T) {
 		t.Errorf("keep = %d code lines among the deselected, want its real 1100", got)
 	}
 	// Its detail page shows the same.
-	detail, err := getRepositoryDetailData(repoKeep, branchMain)
+	detail, err := getRepositoryDetailData(keyKeep)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -618,10 +596,7 @@ func TestDeselectedRepositoriesOwnExclusionsAreNotCounted(t *testing.T) {
 		t.Errorf("LeftOut.Items = %q, want the repository alone: its languages follow from it", got)
 	}
 
-	if rec := serveReport(t, reportGlobalCustomized); rec.Code != http.StatusOK {
-		t.Fatalf("selection request failed: %d", rec.Code)
-	}
-	text := pdfText(t, customizedVariant.globalPDFPath())
+	text := readReport(t, reportPDF)
 	if strings.Contains(text, "also excludes languages of its own") || strings.Contains(text, "Per-repository Language Exclusions") {
 		t.Error("the selection PDF should not mention a deselected repository's own exclusions")
 	}
@@ -666,7 +641,7 @@ func TestDetailSwitchesOfADeselectedRepositorySayTheySelectItAgain(t *testing.T)
 	if _, err := applyDeselection([]string{keyKeep}); err != nil {
 		t.Fatalf(msgApplyDeselection, err)
 	}
-	detail, err := getRepositoryDetailData(repoKeep, branchMain)
+	detail, err := getRepositoryDetailData(keyKeep)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -228,18 +228,16 @@ interactively — which exits 1 in a non-TTY. An explicit port also makes
 | Totals and tables | `/api/global-info`, `/api/repositories`, `/api/languages`, `/api/scan-summary` |
 | What did not get counted | `/api/skipped-repositories`, `/api/deselected` |
 | One repository's detail page | `/repository/<key>` |
-| Reports (generated on demand) | `/reports/global-report.pdf`, `/reports/repository-summary.csv`, and a `-customized` variant of each |
-| Everything zipped | `/download` |
+| Reports (built per request and not saved; the scan itself writes the `_full-scan` pair to `Results/`) | `/reports/global-report.pdf`, `/reports/repository-summary.csv` |
 | Leave a folder out | `POST /api/repo-folders` with `{"Key":"<key>","Folder":"src/gen","Counted":false}` |
 | Change selection | `POST /api/deselected` with `{"Keys":["<org>__<repo>__<branch>"]}`; `{"Keys":[]}` resets |
 
-Deselection keys are the result-file stem: `<org-or-projectkey>__<repo>__<branch>`, with `/`
-in any component replaced by `_` — except the `File` platform, whose results carry no org or
+Keys are the result-file stem: `<org, project or direct GitLab group>__<repo>__<branch>`, with `/`
+in any component replaced by `~` — except the `File` platform, whose results carry no org or
 branch, so the key is the bare repo name. `POST` answers with
 `{DeselectedCount, CountedRepositories, TotalLinesOfCode, RawTotalLinesOfCode, Ignored}`,
-and refuses to deselect everything with 422. While nothing is deselected the `-customized`
-routes deliberately serve the full-scan report rather than 404, so **compare bytes, not
-status codes**, when checking that a selection reached the PDF.
+and refuses to deselect everything with 422. Both reports follow the selection: check the
+file name in `Content-Disposition` (`_full-scan` or `_selection`) and the figures inside.
 
 ## Screenshots
 

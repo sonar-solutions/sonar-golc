@@ -2,10 +2,8 @@ package utils
 
 import (
 	"encoding/csv"
-	"encoding/json"
 	"fmt"
-	"os"
-	"path/filepath"
+	"io"
 	"sort"
 	"strconv"
 	"strings"
@@ -98,18 +96,24 @@ type RepositoryData struct {
 	Number int `json:"Number"`
 	// Key is the repository's identity across the reports — the stem of its result
 	// file — and is what a deselection matches on.
-	Key         string `json:"Key"`
-	Repository  string `json:"Repository"`
-	Org         string `json:"Org,omitempty"`
-	Branch      string `json:"Branch"`
-	Lines       int    `json:"Lines"`
-	BlankLines  int    `json:"BlankLines"`
-	Comments    int    `json:"Comments"`
-	CodeLines   int    `json:"CodeLines"`
-	LinesF      string `json:"LinesF"`
-	BlankLinesF string `json:"BlankLinesF"`
-	CommentsF   string `json:"CommentsF"`
-	CodeLinesF  string `json:"CodeLinesF"`
+	Key        string `json:"Key"`
+	Repository string `json:"Repository"`
+	// Org is what the repository is grouped under and its result file is named after: the
+	// organization on GitHub, the group on GitLab, the project on Azure and Bitbucket.
+	Org string `json:"Org,omitempty"`
+	// Organization and Project are the two levels apart, as the CSV lists them. Project is
+	// empty on GitHub, and for a GitLab project directly in the scanned group.
+	Organization string `json:"Organization,omitempty"`
+	Project      string `json:"Project,omitempty"`
+	Branch       string `json:"Branch"`
+	Lines        int    `json:"Lines"`
+	BlankLines   int    `json:"BlankLines"`
+	Comments     int    `json:"Comments"`
+	CodeLines    int    `json:"CodeLines"`
+	LinesF       string `json:"LinesF"`
+	BlankLinesF  string `json:"BlankLinesF"`
+	CommentsF    string `json:"CommentsF"`
+	CodeLinesF   string `json:"CodeLinesF"`
 	// TopLanguages are the repository's largest languages, biggest first, excluding the
 	// languages held out of its totals. Empty when no by-language result file was found.
 	TopLanguages []LanguageShare `json:"TopLanguages,omitempty"`
@@ -154,34 +158,11 @@ type AnalysisResult struct {
 type ProjectBranch struct {
 	Org          string `json:"Org"`
 	ProjectKey   string `json:"ProjectKey"`
+	Namespace    string `json:"Namespace,omitempty"` // GitLab only: the project's full path
 	RepoSlug     string `json:"RepoSlug"`
 	MainBranch   string `json:"MainBranch"`
 	SizeRepo     string `json:"SizeRepo"`
 	TotalCommits int    `json:"TotalCommits"`
-}
-
-// RepositorySummaryReport contains summary data and repositories. Every Total
-// covers Repositories only; repositories the user deselected on the results page are
-// listed separately in Deselected, with their own totals, so a filtered report still
-// shows what was left out and what the unfiltered figures were.
-type RepositorySummaryReport struct {
-	TotalRepositories int              `json:"TotalRepositories"`
-	TotalLines        int              `json:"TotalLines"`
-	TotalBlankLines   int              `json:"TotalBlankLines"`
-	TotalComments     int              `json:"TotalComments"`
-	TotalCodeLines    int              `json:"TotalCodeLines"`
-	TotalLinesF       string           `json:"TotalLinesF"`
-	TotalBlankLinesF  string           `json:"TotalBlankLinesF"`
-	TotalCommentsF    string           `json:"TotalCommentsF"`
-	TotalCodeLinesF   string           `json:"TotalCodeLinesF"`
-	Repositories      []RepositoryData `json:"Repositories"`
-	// ExcludedNote says which languages every code-line figure above leaves out.
-	ExcludedNote string `json:"ExcludedNote"`
-
-	DeselectedRepositories int              `json:"DeselectedRepositories,omitempty"`
-	DeselectedCodeLines    int              `json:"DeselectedCodeLines,omitempty"`
-	DeselectedCodeLinesF   string           `json:"DeselectedCodeLinesF,omitempty"`
-	Deselected             []RepositoryData `json:"Deselected,omitempty"`
 }
 
 // isMainBranch checks if a branch name is a main/default branch
@@ -255,102 +236,51 @@ func DeselectedRecords(repositories []RepositoryData) []DeselectedRepo {
 	return records
 }
 
-// generateReportWithErrorHandling generates a report and handles errors consistently
-func generateReportWithErrorHandling(reportType, filePath string, generateFunc func() error) {
-	loggers := NewLogger()
-	if err := generateFunc(); err != nil {
-		loggers.Errorf("❌ Error generating %s report: %v", reportType, err)
-	} else {
-		loggers.Infof("✅ Repository summary %s report exported to %s", reportType, filePath)
-	}
-}
-
-// createReportFilePaths creates the file paths for all report types
-func createReportFilePaths(directory string) (csvPath, jsonPath string) {
-	baseOutputPath := filepath.Join(directory, "byfile-report")
-	csvPath = filepath.Join(baseOutputPath, "csv-report")
-	jsonPath = baseOutputPath
-	return
-}
-
-// legacySummaryPDFPath is where earlier versions wrote a repository summary PDF. It is no
-// longer produced - the CSV and JSON carry the same table, and the global report the
-// headline figures - so a copy left in a result set is removed rather than zipped and
-// handed on as if it were current.
-func legacySummaryPDFPath(directory string) string {
-	return filepath.Join(directory, "byfile-report", "pdf-report", "repository_summary.pdf")
-}
-
-// RemoveLegacySummaryPDF deletes the repository summary PDF an earlier version left under
-// directory, if any. The per-repository PDFs beside it are kept.
-func RemoveLegacySummaryPDF(directory string) error {
-	if err := os.Remove(legacySummaryPDFPath(directory)); err != nil && !os.IsNotExist(err) {
-		return err
-	}
-	return nil
-}
-
-// calculateTotals calculates summary totals from repositories
-func calculateTotals(repositories []RepositoryData) (totalLines, totalBlankLines, totalComments, totalCodeLines int) {
-	for _, repo := range repositories {
-		totalLines += repo.Lines
-		totalBlankLines += repo.BlankLines
-		totalComments += repo.Comments
-		totalCodeLines += repo.CodeLines
-	}
-	return
-}
-
-// generateRepositoryCSVReport creates a CSV report of all repositories
-func generateRepositoryCSVReport(summary *RepositorySummaryReport, outputPath string) error {
-	const codeLinesHeader = "Code Lines"
-
-	// Create CSV file
-	filePath := filepath.Join(outputPath, "repository_summary.csv")
-	file, err := os.Create(filePath)
+// WriteRepositoryCSV writes every repository analyzed under directory as CSV, largest first,
+// followed by their totals and then by the ones the selection leaves out.
+func WriteRepositoryCSV(w io.Writer, directory string, selection ReportSelection) error {
+	repositories, err := ReadRepositoryDataWith(directory, selection.Excluded)
 	if err != nil {
 		return err
 	}
-	defer file.Close()
+	counted, deselected := PartitionDeselected(repositories, DeselectionKeys(selection.Deselected))
 
-	writer := csv.NewWriter(file)
-	defer writer.Flush()
-
-	// Write header. The top languages occupy fixed columns rather than one packed cell
-	// so a spreadsheet can sort or pivot on them.
-	header := []string{"#", "Repository", "Branch", "Lines", "Blank Lines", "Comments", codeLinesHeader}
+	// The top languages occupy fixed columns rather than one packed cell so a spreadsheet
+	// can sort or pivot on them.
+	header := []string{"#", "Organization", "Project", "Repository", "Branch", "Lines", "Blank Lines", "Comments", "Code Lines"}
 	for i := 1; i <= TopLanguagesShown; i++ {
 		header = append(header, fmt.Sprintf("Language %d", i), fmt.Sprintf("Language %d Code Lines", i))
 	}
-	writer.Write(header)
-
-	// Write repository data
-	for _, repo := range summary.Repositories {
-		writer.Write(repositoryCSVRow(repo))
+	rows := [][]string{header}
+	total := RepositoryData{Repository: fmt.Sprintf("%d repositories", len(counted))}
+	for _, repo := range counted {
+		rows = append(rows, repositoryCSVRow(repo))
+		total.Lines += repo.Lines
+		total.BlankLines += repo.BlankLines
+		total.Comments += repo.Comments
+		total.CodeLines += repo.CodeLines
 	}
-
-	// Write totals row
-	totalRow := []string{
-		"TOTAL",
-		fmt.Sprintf("%d repositories", summary.TotalRepositories),
-		"",
-		strconv.Itoa(summary.TotalLines),
-		strconv.Itoa(summary.TotalBlankLines),
-		strconv.Itoa(summary.TotalComments),
-		strconv.Itoa(summary.TotalCodeLines),
-	}
-	writer.Write(totalRow)
+	totalRow := repositoryCSVRow(total)
+	totalRow[0] = "TOTAL"
+	rows = append(rows, totalRow)
 
 	// Deselected repositories follow the totals, flagged in the first column so a
-	// spreadsheet filter separates them and they can never be mistaken for counted
-	// rows. Omitted entirely when the selection is untouched.
-	for _, repo := range summary.Deselected {
+	// spreadsheet filter separates them and they can never be mistaken for counted rows.
+	for _, repo := range deselected {
 		row := repositoryCSVRow(repo)
 		row[0] = "DESELECTED"
-		writer.Write(row)
+		rows = append(rows, row)
 	}
+	return csv.NewWriter(w).WriteAll(rows)
+}
 
-	return nil
+// csvText keeps a spreadsheet from running a name as a formula, which it does when the name
+// starts with one of these characters, as the folder "@angular" or the branch "=1+1" do.
+func csvText(name string) string {
+	if name != "" && strings.ContainsRune("=+-@\t\r", rune(name[0])) {
+		return "'" + name
+	}
+	return name
 }
 
 // repositoryCSVRow builds one repository's CSV row, padding the language columns so
@@ -358,8 +288,10 @@ func generateRepositoryCSVReport(summary *RepositorySummaryReport, outputPath st
 func repositoryCSVRow(repo RepositoryData) []string {
 	row := []string{
 		strconv.Itoa(repo.Number),
-		repo.Repository,
-		repo.Branch,
+		csvText(repo.Organization),
+		csvText(repo.Project),
+		csvText(repo.Repository),
+		csvText(repo.Branch),
 		strconv.Itoa(repo.Lines),
 		strconv.Itoa(repo.BlankLines),
 		strconv.Itoa(repo.Comments),
@@ -373,126 +305,4 @@ func repositoryCSVRow(repo RepositoryData) []string {
 		}
 	}
 	return row
-}
-
-// generateRepositoryJSONReport creates a JSON report of all repositories
-func generateRepositoryJSONReport(summary *RepositorySummaryReport, outputPath string) error {
-	// Marshal to JSON with indentation
-	jsonData, err := json.MarshalIndent(summary, "", "  ")
-	if err != nil {
-		return err
-	}
-
-	// Write to file
-	filePath := filepath.Join(outputPath, "repository_summary.json")
-	return os.WriteFile(filePath, jsonData, 0644)
-}
-
-// SummaryReportOptions selects which repositories the summary reports cover and where
-// they are written, so the same generator can produce both the full-scan reports and
-// reports reflecting the user's current selection without either overwriting the other.
-type SummaryReportOptions struct {
-	// Deselected repositories to leave out of the totals. Empty means the full scan.
-	Deselected DeselectionSet
-	// Excluded languages to leave out of every repository's code lines. The zero value
-	// is the default set.
-	Excluded LanguageExclusion
-	// OutputDir is the base directory the byfile-report tree is written under. Empty
-	// means the directory passed to the generator.
-	OutputDir string
-}
-
-// GenerateRepositorySummaryReports generates the CSV and JSON summary reports for all
-// repositories, applying any selection persisted under directory, and removes a summary
-// PDF an earlier version left there. Kept for existing
-// callers (an analysis run); use GenerateRepositorySummaryReportsWith to control the
-// selection and output location explicitly.
-func GenerateRepositorySummaryReports(directory string) error {
-	return GenerateRepositorySummaryReportsWith(directory, SummaryReportOptions{
-		Deselected: LoadDeselectionSet(directory),
-		Excluded:   LoadLanguageExclusion(directory),
-	})
-}
-
-// GenerateRepositorySummaryReportsWith generates the summary reports for an explicit
-// selection and output location. An empty selection always reproduces the full scan.
-func GenerateRepositorySummaryReportsWith(directory string, opts SummaryReportOptions) error {
-	loggers := NewLogger()
-
-	if opts.OutputDir == "" {
-		opts.OutputDir = directory
-	}
-
-	// Get repository data
-	repositories, err := ReadRepositoryDataWith(resultsDirName, opts.Excluded)
-	if err != nil {
-		// If we can't find analysis result files, this might be the File platform
-		// or no repositories were analyzed. Skip repository summary generation.
-		loggers.Infof("ℹ️ Skipping repository summary reports: %v", err)
-		return nil
-	}
-
-	if len(repositories) == 0 {
-		loggers.Infof("⚠️ No repositories found for summary report generation")
-		return nil
-	}
-
-	// Repositories the user removed from the totals on the results page. An empty
-	// selection means every repository below is counted.
-	repositories, deselectedRepos := PartitionDeselected(repositories, opts.Deselected)
-
-	// Calculate totals using helper function
-	totalLines, totalBlankLines, totalComments, totalCodeLines := calculateTotals(repositories)
-
-	// Create summary report structure
-	summary := &RepositorySummaryReport{
-		TotalRepositories: len(repositories),
-		TotalLines:        totalLines,
-		TotalBlankLines:   totalBlankLines,
-		TotalComments:     totalComments,
-		TotalCodeLines:    totalCodeLines,
-		TotalLinesF:       FormatCodeLines(float64(totalLines)),
-		TotalBlankLinesF:  FormatCodeLines(float64(totalBlankLines)),
-		TotalCommentsF:    FormatCodeLines(float64(totalComments)),
-		TotalCodeLinesF:   FormatCodeLines(float64(totalCodeLines)),
-		Repositories:      repositories,
-		ExcludedNote:      opts.Excluded.Note(),
-	}
-
-	// Left entirely absent when the selection is untouched, so an unfiltered report
-	// is byte-identical to one produced before this feature existed.
-	if len(deselectedRepos) > 0 {
-		_, _, _, deselectedCodeLines := calculateTotals(deselectedRepos)
-		summary.DeselectedRepositories = len(deselectedRepos)
-		summary.DeselectedCodeLines = deselectedCodeLines
-		summary.DeselectedCodeLinesF = FormatCodeLines(float64(deselectedCodeLines))
-		summary.Deselected = deselectedRepos
-	}
-
-	// Get output paths using helper function
-	csvOutputPath, jsonOutputPath := createReportFilePaths(opts.OutputDir)
-	for _, dir := range []string{csvOutputPath, jsonOutputPath} {
-		if err := os.MkdirAll(dir, 0755); err != nil {
-			loggers.Errorf("❌ Error creating report directory %s: %v", dir, err)
-			return err
-		}
-	}
-
-	// Generate reports with consistent error handling
-	csvFilePath := filepath.Join(csvOutputPath, "repository_summary.csv")
-	generateReportWithErrorHandling("CSV", csvFilePath, func() error {
-		return generateRepositoryCSVReport(summary, csvOutputPath)
-	})
-
-	jsonFilePath := filepath.Join(jsonOutputPath, "repository_summary.json")
-	generateReportWithErrorHandling("JSON", jsonFilePath, func() error {
-		return generateRepositoryJSONReport(summary, jsonOutputPath)
-	})
-
-	if err := RemoveLegacySummaryPDF(opts.OutputDir); err != nil {
-		loggers.Errorf("❌ Error removing the obsolete repository summary PDF: %v", err)
-	}
-
-	loggers.Infof("✅ Repository summary reports generated successfully")
-	return nil
 }

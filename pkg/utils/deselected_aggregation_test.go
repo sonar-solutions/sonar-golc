@@ -107,101 +107,7 @@ func TestCollectLanguageTotalsUnchangedByDeselectionFeature(t *testing.T) {
 	}
 }
 
-func TestGenerateRepositorySummaryReportsSplitsDeselected(t *testing.T) {
-	// GenerateRepositorySummaryReports reads from hard-coded "Results/..." paths, so
-	// the test runs inside a temp working directory.
-	dir := t.TempDir()
-	origWD, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chdir(dir); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Chdir(origWD) })
-
-	for _, sub := range []string{
-		"Results/config",
-		"Results/byfile-report/csv-report",
-		"Results/byfile-report/pdf-report",
-		"Results/bylanguage-report",
-	} {
-		if err := os.MkdirAll(sub, 0755); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	inventory := AnalysisResult{
-		NumRepositories: 2,
-		ProjectBranches: []ProjectBranch{
-			{Org: "org", RepoSlug: testRepoKeep, MainBranch: testBranchMain},
-			{Org: "org", RepoSlug: testRepoDrop, MainBranch: testBranchMain},
-		},
-	}
-	invJSON, _ := json.Marshal(inventory)
-	if err := os.WriteFile("Results/config/analysis_result_github.json", invJSON, 0644); err != nil {
-		t.Fatal(err)
-	}
-
-	writeByFile := func(name string, code int) {
-		body, _ := json.Marshal(map[string]int{
-			"TotalLines": code * 2, "TotalBlankLines": 1, "TotalComments": 2, "TotalCodeLines": code,
-		})
-		if err := os.WriteFile(filepath.Join("Results/byfile-report", name), body, 0644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	writeByFile("Result_org__keep__main_byfile.json", 100)
-	writeByFile("Result_org__drop__main_byfile.json", 40)
-
-	if err := SaveDeselectedRepos("Results", []DeselectedRepo{
-		{Key: DeselectionKey("org", testRepoDrop, testBranchMain), Org: "org", Repo: testRepoDrop, Branch: testBranchMain},
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := GenerateRepositorySummaryReports("Results"); err != nil {
-		t.Fatalf("GenerateRepositorySummaryReports: %v", err)
-	}
-
-	data, err := os.ReadFile("Results/byfile-report/repository_summary.json")
-	if err != nil {
-		t.Fatalf("reading generated summary: %v", err)
-	}
-	var summary RepositorySummaryReport
-	if err := json.Unmarshal(data, &summary); err != nil {
-		t.Fatalf("generated summary is not valid JSON: %v", err)
-	}
-
-	if summary.TotalRepositories != 1 {
-		t.Errorf("TotalRepositories = %d, want 1", summary.TotalRepositories)
-	}
-	if summary.TotalCodeLines != 100 {
-		t.Errorf("TotalCodeLines = %d, want 100 (deselected 40 must not count)", summary.TotalCodeLines)
-	}
-	// The removed repository has to remain visible and quantified, otherwise the
-	// report understates the scan without saying so.
-	if summary.DeselectedRepositories != 1 {
-		t.Errorf("DeselectedRepositories = %d, want 1", summary.DeselectedRepositories)
-	}
-	if summary.DeselectedCodeLines != 40 {
-		t.Errorf("DeselectedCodeLines = %d, want 40", summary.DeselectedCodeLines)
-	}
-	if len(summary.Deselected) != 1 || summary.Deselected[0].Repository != testRepoDrop {
-		t.Errorf("Deselected = %+v, want one entry for drop", summary.Deselected)
-	}
-
-	// The CSV must exist, since it is the artifact handed to a customer.
-	for _, path := range []string{
-		"Results/byfile-report/csv-report/repository_summary.csv",
-	} {
-		if info, err := os.Stat(path); err != nil || info.Size() == 0 {
-			t.Errorf("expected non-empty %s (err=%v)", path, err)
-		}
-	}
-}
-
-func TestGenerateRepositorySummaryReportsHonoursDeselectionForSubgroupOrg(t *testing.T) {
+func TestRepositoryCSVHonoursDeselectionForSubgroupOrg(t *testing.T) {
 	// Regression test for the key-divergence bug: a GitLab subgroup org ("group/subgroup")
 	// and a slashed branch ("release/1.0") both put a path separator in a key component.
 	// The results page and this generator built their file paths separately, so the key
@@ -217,7 +123,7 @@ func TestGenerateRepositorySummaryReportsHonoursDeselectionForSubgroupOrg(t *tes
 	t.Cleanup(func() { _ = os.Chdir(origWD) })
 
 	for _, sub := range []string{
-		"Results/config", "Results/byfile-report/csv-report", "Results/byfile-report/pdf-report",
+		"Results/config", "Results/byfile-report",
 	} {
 		if err := os.MkdirAll(sub, 0755); err != nil {
 			t.Fatal(err)
@@ -239,13 +145,12 @@ func TestGenerateRepositorySummaryReportsHonoursDeselectionForSubgroupOrg(t *tes
 		t.Fatal(err)
 	}
 
-	// File names are spelled out as the reporters actually write them —
-	// strings.Replace(OutputName, "/", "_", -1) — and deliberately NOT built by calling
-	// SanitizeResultComponent. Deriving the fixture from the function under test would
+	// File names are spelled out as the scan writes them, and deliberately NOT built by
+	// calling SanitizeResultComponent. Deriving the fixture from the function under test would
 	// make this pass for any substitution rule, including one that never finds the file.
 	const (
-		onDiskOrg    = "group_subgroup"
-		onDiskBranch = "release_1.0"
+		onDiskOrg    = "group~subgroup"
+		onDiskBranch = "release~1.0"
 	)
 	writeByFile := func(repo string, code int) {
 		name := fmt.Sprintf("Result_%s__%s__%s_byfile.json", onDiskOrg, repo, onDiskBranch)
@@ -267,90 +172,16 @@ func TestGenerateRepositorySummaryReportsHonoursDeselectionForSubgroupOrg(t *tes
 		t.Fatal(err)
 	}
 
-	if err := GenerateRepositorySummaryReports("Results"); err != nil {
-		t.Fatalf("GenerateRepositorySummaryReports: %v", err)
-	}
-
-	data, err := os.ReadFile("Results/byfile-report/repository_summary.json")
-	if err != nil {
-		t.Fatalf("reading generated summary: %v", err)
-	}
-	var summary RepositorySummaryReport
-	if err := json.Unmarshal(data, &summary); err != nil {
-		t.Fatal(err)
-	}
-
-	// Both repositories must be found at all — separators mapped to "_" is what makes
+	// Both repositories must be found at all — separators mapped to "~" is what makes
 	// the file names resolve.
-	if summary.TotalRepositories+summary.DeselectedRepositories != 2 {
-		t.Fatalf("found %d repositories in total, want 2 (subgroup file names must resolve)",
-			summary.TotalRepositories+summary.DeselectedRepositories)
+	rows := readCSV(t, "Results", ReportSelection{Deselected: LoadDeselectedRepos("Results")})
+	if len(rows) != 4 {
+		t.Fatalf("got %v, want both repositories (subgroup file names must resolve)", rows)
 	}
-	if summary.TotalCodeLines != 100 {
-		t.Errorf("TotalCodeLines = %d, want 100: the deselected repo is still counted", summary.TotalCodeLines)
+	if rows[2][8] != "100" {
+		t.Errorf("total = %s code lines, want 100: the deselected repo is still counted", rows[2][8])
 	}
-	if summary.DeselectedRepositories != 1 || len(summary.Deselected) != 1 {
-		t.Fatalf("Deselected = %d/%+v, want exactly one", summary.DeselectedRepositories, summary.Deselected)
-	}
-	if summary.Deselected[0].Repository != testRepoDrop {
-		t.Errorf("deselected %q, want drop", summary.Deselected[0].Repository)
-	}
-	// The key this generator derives must equal the one the page submitted.
-	if summary.Deselected[0].Key != pageKey {
-		t.Errorf("key mismatch: report derived %q, page submitted %q", summary.Deselected[0].Key, pageKey)
-	}
-}
-
-func TestGenerateRepositorySummaryReportsOmitsDeselectedFieldsWhenUnfiltered(t *testing.T) {
-	dir := t.TempDir()
-	origWD, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chdir(dir); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Chdir(origWD) })
-
-	for _, sub := range []string{
-		"Results/config", "Results/byfile-report/csv-report", "Results/byfile-report/pdf-report",
-	} {
-		if err := os.MkdirAll(sub, 0755); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	invJSON, _ := json.Marshal(AnalysisResult{
-		NumRepositories: 1,
-		ProjectBranches: []ProjectBranch{{Org: "org", RepoSlug: "only", MainBranch: testBranchMain}},
-	})
-	if err := os.WriteFile("Results/config/analysis_result_github.json", invJSON, 0644); err != nil {
-		t.Fatal(err)
-	}
-	body, _ := json.Marshal(map[string]int{
-		"TotalLines": 10, "TotalBlankLines": 1, "TotalComments": 2, "TotalCodeLines": 7,
-	})
-	if err := os.WriteFile("Results/byfile-report/Result_org__only__main_byfile.json", body, 0644); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := GenerateRepositorySummaryReports("Results"); err != nil {
-		t.Fatalf("GenerateRepositorySummaryReports: %v", err)
-	}
-
-	data, err := os.ReadFile("Results/byfile-report/repository_summary.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	// An unfiltered report must not gain deselection fields at all, so existing
-	// consumers of this JSON see no change.
-	var raw map[string]any
-	if err := json.Unmarshal(data, &raw); err != nil {
-		t.Fatal(err)
-	}
-	for _, key := range []string{"Deselected", "DeselectedRepositories", "DeselectedCodeLines", "DeselectedCodeLinesF"} {
-		if _, present := raw[key]; present {
-			t.Errorf("unfiltered report should not contain %q", key)
-		}
+	if rows[3][0] != "DESELECTED" || rows[3][3] != testRepoDrop {
+		t.Errorf("last row = %v, want drop flagged as deselected", rows[3])
 	}
 }

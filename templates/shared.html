@@ -95,8 +95,8 @@
 {{define "nav"}}
     <nav class="nav">
       <a href="/"><img src="/dist/img/golc-logo-reversed.svg" alt="GoLC results"></a>
-      <a class="dl main" id="downloadPdf" href="/reports/global-report-customized.pdf" title="The report for what is counted on this page">{{template "arrow"}}<span>Download PDF</span></a>
-      <a class="dl" id="downloadZip" href="/download" title="Every result file, the PDF reports and the CSV summary">{{template "arrow"}}<span>Download full results (.zip)</span></a>
+      <a class="dl main" id="downloadPdf" href="/reports/global-report.pdf" title="The report for what is counted on this page">{{template "arrow"}}<span>Download PDF</span></a>
+      <a class="dl" id="downloadCsv" href="/reports/repository-summary.csv" title="Every repository with its lines and largest languages, for a spreadsheet">{{template "arrow"}}<span>Download CSV</span></a>
     </nav>
 {{end}}
 
@@ -154,15 +154,35 @@
         }
       }
 
-      // Downloads are built when asked for, which can take a while on a large organization,
+      async function fetchOK(url) {
+        const res = await fetch(url);
+        if (!res.ok) throw new Error((await res.text()) || res.statusText);
+        return res;
+      }
+
+      // Reports are built when asked for, which can take a while on a large organization,
       // so the button says so until the file is ready.
-      async function download(link, prepare) {
+      async function download(event) {
+        event.preventDefault();
+        const link = event.currentTarget;
+        if (link.getAttribute('aria-busy') === 'true') return; // pressed again from the keyboard
         const label = link.querySelector('span');
         const original = label.textContent;
         link.setAttribute('aria-busy', 'true');
         label.textContent = 'Preparing…';
         try {
-          await prepare();
+          const res = await fetchOK(link.href);
+          // The server names the file after what it covers, so a report that leaves something
+          // out is never saved as the full scan.
+          const name = /filename="?([^"]+)"?/.exec(res.headers.get('Content-Disposition') || '');
+          const url = URL.createObjectURL(await res.blob());
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = name ? name[1] : link.pathname.split('/').pop();
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          URL.revokeObjectURL(url);
         } catch (err) {
           showStatus('Could not prepare the download: ' + (err.message || err), true);
         } finally {
@@ -170,39 +190,6 @@
           link.removeAttribute('aria-busy');
         }
       }
-
-      async function fetchOK(url) {
-        const res = await fetch(url);
-        if (!res.ok) throw new Error((await res.text()) || res.statusText);
-        return res;
-      }
-
-      document.getElementById('downloadPdf').addEventListener('click', function(event) {
-        event.preventDefault();
-        download(this, async () => {
-          const res = await fetchOK(this.href);
-          // The server names the file after what it covers, so a report that leaves something
-          // out is never saved as the full scan.
-          const name = /filename="?([^"]+)"?/.exec(res.headers.get('Content-Disposition') || '');
-          const url = URL.createObjectURL(await res.blob());
-          const a = document.createElement('a');
-          a.href = url;
-          a.download = name ? name[1] : 'GlobalReport.pdf';
-          document.body.appendChild(a);
-          a.click();
-          a.remove();
-          URL.revokeObjectURL(url);
-        });
-      });
-
-      // The archive can be far too large to hold in memory, so it is built first and then
-      // downloaded by the browser itself.
-      document.getElementById('downloadZip').addEventListener('click', function(event) {
-        event.preventDefault();
-        download(this, async () => {
-          await fetchOK('/download?prepare=1');
-          globalThis.location.href = '/download?ready=1';
-        });
-      });
+      document.querySelectorAll('.nav .dl').forEach(link => { link.addEventListener('click', download); });
     </script>
 {{end}}

@@ -5,29 +5,26 @@ package main
 
 import (
 	"net"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
+
+	"github.com/SonarSource-Demos/sonar-golc/pkg/utils"
 )
 
 // Constants to avoid duplicating string literals (SonarQube maintainability)
 const (
-	testResultsDirRA            = "Results"
-	testConfigDir               = "Results/config"
-	testByFileReportDir         = "Results/byfile-report"
-	testByLanguageReportDir     = "Results/bylanguage-report"
-	testGlobalReportFile        = "Results/GlobalReport.json"
-	testCodeLinesByLanguageFile = "Results/code_lines_by_language.json"
-	testAnalysisResultFile      = "Results/config/analysis_result_github.json"
-	testOrgNameRA               = "test-org"
-	testRepoNameRA              = "test-repo"
-	testBranchName              = "main"
-	contentTypeJSON             = "application/json"
-	contentTypeZip              = "application/zip"
+	testResultsDirRA         = "Results"
+	testConfigDir            = "Results/config"
+	testByFileReportDir      = "Results/byfile-report"
+	testByLanguageReportDir  = "Results/bylanguage-report"
+	testGlobalReportFile     = "Results/GlobalReport.json"
+	testAnalysisResultFile   = "Results/config/analysis_result_github.json"
+	testOrgNameRA            = "test-org"
+	testRepoNameRA           = "test-repo"
+	testBranchName           = "main"
+	errFailedToCreateTempDir = "Failed to create temp dir: %v"
 )
 
 // TestUtilityFunctions tests basic utility functions
@@ -166,69 +163,6 @@ func TestPlatformFunctions(t *testing.T) {
 			t.Error("detectPlatformAndReadAnalysis should return non-empty data")
 		}
 	})
-
-	t.Run("getFirstPartForPlatform function", func(t *testing.T) {
-		testCases := []struct {
-			platform string
-			branch   AnalysisResult_ProjectBranch
-			repoName string
-			expected string
-		}{
-			{
-				"azure",
-				AnalysisResult_ProjectBranch{ProjectKey: "project-key", Org: testOrgNameRA},
-				testRepoNameRA,
-				"project-key",
-			},
-			{
-				"github",
-				AnalysisResult_ProjectBranch{Org: testOrgNameRA},
-				testRepoNameRA,
-				testOrgNameRA,
-			},
-			{
-				"gitlab",
-				AnalysisResult_ProjectBranch{Org: testOrgNameRA},
-				testRepoNameRA,
-				testOrgNameRA,
-			},
-			{
-				"bitbucket",
-				AnalysisResult_ProjectBranch{Org: testOrgNameRA},
-				testRepoNameRA,
-				testOrgNameRA,
-			},
-		}
-
-		for _, tc := range testCases {
-			result := getFirstPartForPlatform(tc.platform, tc.branch, tc.repoName)
-			if result != tc.expected {
-				t.Errorf("getFirstPartForPlatform(%s) = %s, want %s", tc.platform, result, tc.expected)
-			}
-		}
-	})
-
-	t.Run("getFirstPartForFilename function", func(t *testing.T) {
-		testCases := []struct {
-			platform string
-			orgName  string
-			repoName string
-			expected string
-		}{
-			{"azure", testOrgNameRA, testRepoNameRA, testRepoNameRA},
-			{"github", testOrgNameRA, testRepoNameRA, testOrgNameRA},
-			{"gitlab", testOrgNameRA, testRepoNameRA, testOrgNameRA},
-			{"bitbucket", testOrgNameRA, testRepoNameRA, testOrgNameRA},
-			{"unknown", testOrgNameRA, testRepoNameRA, testOrgNameRA},
-		}
-
-		for _, tc := range testCases {
-			result := getFirstPartForFilename(tc.platform, tc.orgName, tc.repoName)
-			if result != tc.expected {
-				t.Errorf("getFirstPartForFilename(%s) = %s, want %s", tc.platform, result, tc.expected)
-			}
-		}
-	})
 }
 
 // TestDataFunctions tests data processing and loading functions
@@ -263,21 +197,6 @@ func TestDataFunctions(t *testing.T) {
 			"NumberRepos": 1
 		}`
 
-		codeLinesByLanguageData := `[
-			{
-				"Language": "Go",
-				"CodeLines": 5000,
-				"Percentage": 50.0,
-				"CodeLinesF": "5,000"
-			},
-			{
-				"Language": "JavaScript",
-				"CodeLines": 3000,
-				"Percentage": 30.0,
-				"CodeLinesF": "3,000"
-			}
-		]`
-
 		analysisResultData := `{
 			"NumRepositories": 1,
 			"ProjectBranches": [
@@ -303,11 +222,6 @@ func TestDataFunctions(t *testing.T) {
 			t.Fatalf("Failed to create global report file: %v", err)
 		}
 
-		err = os.WriteFile(testCodeLinesByLanguageFile, []byte(codeLinesByLanguageData), 0644)
-		if err != nil {
-			t.Fatalf("Failed to create code lines by language file: %v", err)
-		}
-
 		err = os.WriteFile(testAnalysisResultFile, []byte(analysisResultData), 0644)
 		if err != nil {
 			t.Fatalf("Failed to create analysis result file: %v", err)
@@ -318,6 +232,12 @@ func TestDataFunctions(t *testing.T) {
 		err = os.WriteFile(byFileReportPath, []byte(byFileReportData), 0644)
 		if err != nil {
 			t.Fatalf("Failed to create byfile report: %v", err)
+		}
+
+		byLanguagePath := filepath.Join(testByLanguageReportDir, "Result_test-org__test-repo__main.json")
+		err = os.WriteFile(byLanguagePath, []byte(`{"Results": [{"Language": "Go", "CodeLines": 7000}]}`), 0644)
+		if err != nil {
+			t.Fatalf("Failed to create bylanguage report: %v", err)
 		}
 
 		// Test loadApplicationData
@@ -405,57 +325,6 @@ func TestDataFunctions(t *testing.T) {
 			t.Error("getRepositoryData should sort repositories by CodeLines descending")
 		}
 	})
-
-	t.Run("getOtherBranchesData function", func(t *testing.T) {
-		// Create analysis result file
-		analysisResultData := `{
-			"NumRepositories": 1,
-			"ProjectBranches": [
-				{
-					"Org": "test-org",
-					"RepoSlug": "test-repo",
-					"MainBranch": "main"
-				}
-			]
-		}`
-
-		err = os.WriteFile(testAnalysisResultFile, []byte(analysisResultData), 0644)
-		if err != nil {
-			t.Fatalf("Failed to create analysis result file: %v", err)
-		}
-
-		// Create multiple branch reports
-		mainBranchData := `{"TotalLines": 5000, "TotalBlankLines": 500, "TotalComments": 1000, "TotalCodeLines": 3500}`
-		developBranchData := `{"TotalLines": 4500, "TotalBlankLines": 450, "TotalComments": 900, "TotalCodeLines": 3150}`
-
-		mainBranchPath := filepath.Join(testByFileReportDir, "Result_test-org__test-repo__main_byfile.json")
-		developBranchPath := filepath.Join(testByFileReportDir, "Result_test-org__test-repo__develop_byfile.json")
-
-		err = os.WriteFile(mainBranchPath, []byte(mainBranchData), 0644)
-		if err != nil {
-			t.Fatalf("Failed to create main branch report: %v", err)
-		}
-
-		err = os.WriteFile(developBranchPath, []byte(developBranchData), 0644)
-		if err != nil {
-			t.Fatalf("Failed to create develop branch report: %v", err)
-		}
-
-		// Test getOtherBranchesData
-		branches := getOtherBranchesData(testOrgNameRA, testRepoNameRA, testBranchName)
-
-		// Should find the develop branch (excluding main)
-		if len(branches) == 0 {
-			t.Error("getOtherBranchesData should find other branches")
-		}
-
-		// Verify that main branch is excluded
-		for _, branch := range branches {
-			if branch.Branch == testBranchName {
-				t.Error("getOtherBranchesData should exclude the current branch")
-			}
-		}
-	})
 }
 
 // TestHTTPHandlers tests HTTP handler functions
@@ -469,49 +338,6 @@ func TestHTTPHandlers(t *testing.T) {
 	originalWd, _ := os.Getwd()
 	defer os.Chdir(originalWd)
 	os.Chdir(tempDir)
-
-	// Create test Results directory with a test file
-	err = os.MkdirAll(testResultsDirRA, 0755)
-	if err != nil {
-		t.Fatalf("Failed to create dir %s: %v", testResultsDirRA, err)
-	}
-
-	testFile := filepath.Join(testResultsDirRA, "test.txt")
-	err = os.WriteFile(testFile, []byte("test content"), 0644)
-	if err != nil {
-		t.Fatalf("Failed to create test file: %v", err)
-	}
-
-	t.Run("zipResults handler", func(t *testing.T) {
-		// Create test request
-		req, err := http.NewRequest("GET", "/download", nil)
-		if err != nil {
-			t.Fatalf("Failed to create request: %v", err)
-		}
-
-		// Create test response recorder
-		rr := httptest.NewRecorder()
-
-		// Call the handler
-		zipResults(rr, req)
-
-		// Check response status
-		if status := rr.Code; status != http.StatusOK {
-			t.Errorf("zipResults returned wrong status code: got %v want %v", status, http.StatusOK)
-		}
-
-		// Check content type
-		contentType := rr.Header().Get("Content-Type")
-		if contentType != contentTypeZip {
-			t.Errorf("zipResults returned wrong content type: got %v want %v", contentType, contentTypeZip)
-		}
-
-		// Check content disposition
-		contentDisposition := rr.Header().Get("Content-Disposition")
-		if !strings.Contains(contentDisposition, "Results.zip") {
-			t.Errorf("zipResults should set correct Content-Disposition header: got %v", contentDisposition)
-		}
-	})
 
 	t.Run("setupHTTPHandlers function", func(t *testing.T) {
 		// Create minimal page data
@@ -565,71 +391,6 @@ func TestServerFunctions(t *testing.T) {
 
 		// Give it a moment to start
 		time.Sleep(100 * time.Millisecond)
-	})
-}
-
-// TestZipFunction tests the ZipDirectory function
-func TestZipFunction(t *testing.T) {
-	tempDir, err := os.MkdirTemp("", "test_zip_*")
-	if err != nil {
-		t.Fatalf(errFailedToCreateTempDir, err)
-	}
-	defer os.RemoveAll(tempDir)
-
-	originalWd, _ := os.Getwd()
-	defer os.Chdir(originalWd)
-	os.Chdir(tempDir)
-
-	t.Run("ZipDirectory function", func(t *testing.T) {
-		// Create source directory with test files
-		sourceDir := "test_source"
-		err := os.MkdirAll(sourceDir, 0755)
-		if err != nil {
-			t.Fatalf("Failed to create source directory: %v", err)
-		}
-
-		// Create test files
-		testFile1 := filepath.Join(sourceDir, "file1.txt")
-		testFile2 := filepath.Join(sourceDir, "file2.txt")
-		err = os.WriteFile(testFile1, []byte("content 1"), 0644)
-		if err != nil {
-			t.Fatalf("Failed to create test file 1: %v", err)
-		}
-		err = os.WriteFile(testFile2, []byte("content 2"), 0644)
-		if err != nil {
-			t.Fatalf("Failed to create test file 2: %v", err)
-		}
-
-		// Create subdirectory with file
-		subDir := filepath.Join(sourceDir, "subdir")
-		err = os.MkdirAll(subDir, 0755)
-		if err != nil {
-			t.Fatalf("Failed to create subdirectory: %v", err)
-		}
-
-		subFile := filepath.Join(subDir, "subfile.txt")
-		err = os.WriteFile(subFile, []byte("sub content"), 0644)
-		if err != nil {
-			t.Fatalf("Failed to create sub file: %v", err)
-		}
-
-		// Test ZipDirectory
-		targetZip := "test.zip"
-		err = ZipDirectory(sourceDir, targetZip)
-		if err != nil {
-			t.Errorf("ZipDirectory failed: %v", err)
-		}
-
-		// Verify zip file was created
-		if _, err := os.Stat(targetZip); os.IsNotExist(err) {
-			t.Error("ZipDirectory should create zip file")
-		}
-
-		// Test with non-existent source directory
-		err = ZipDirectory("non-existent", "test2.zip")
-		if err == nil {
-			t.Error("ZipDirectory should return error for non-existent source")
-		}
 	})
 }
 
@@ -726,7 +487,7 @@ func TestDetailDataFunction(t *testing.T) {
 		}
 
 		// Test getRepositoryDetailData
-		repoData, err := getRepositoryDetailData(testRepoNameRA, testBranchName)
+		repoData, err := getRepositoryDetailData(utils.DeselectionKey(testOrgNameRA, testRepoNameRA, testBranchName))
 		if err != nil {
 			t.Errorf("getRepositoryDetailData failed: %v", err)
 		}
@@ -752,7 +513,7 @@ func TestDetailDataFunction(t *testing.T) {
 		}
 
 		// Test with non-existent repository
-		_, err = getRepositoryDetailData("non-existent-repo", testBranchName)
+		_, err = getRepositoryDetailData("non-existent-repo")
 		if err == nil {
 			t.Error("getRepositoryDetailData should return error for non-existent repository")
 		}

@@ -3,7 +3,6 @@ package utils
 import (
 	"bytes"
 	"compress/zlib"
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -283,21 +282,6 @@ func TestPrimaryLanguage(t *testing.T) {
 	}
 }
 
-func TestWriteLanguageTotalsJSONReportsUnwritableTarget(t *testing.T) {
-	// A file where a parent directory is expected: the failure must be reported rather
-	// than silently producing no language totals.
-	base := t.TempDir()
-	blocker := filepath.Join(base, "not-a-dir")
-	if err := os.WriteFile(blocker, []byte("x"), 0644); err != nil {
-		t.Fatal(err)
-	}
-
-	if _, err := writeLanguageTotalsJSON(map[string]int{"Go": 1},
-		filepath.Join(blocker, "code_lines_by_language.json")); err == nil {
-		t.Error("expected an error when the target directory cannot be created")
-	}
-}
-
 func TestDeselectionKeyForRepoFilePlatform(t *testing.T) {
 	// The file platform's result files carry only the directory name, so its key must
 	// ignore the org and branch it is handed.
@@ -327,8 +311,8 @@ func TestRepositoryCSVRowPadsMissingLanguages(t *testing.T) {
 	if len(full) != len(sparse) || len(full) != len(one) {
 		t.Fatalf("row widths differ: full=%d sparse=%d one=%d", len(full), len(sparse), len(one))
 	}
-	// The third language sits in the third language pair, after the seven fixed columns.
-	if got := full[7+2*2]; got != "XML" {
+	// The third language sits in the third language pair, after the nine fixed columns.
+	if got := full[9+2*2]; got != "XML" {
 		t.Errorf("third language should be in the third language column, got %q", got)
 	}
 	if full[len(full)-2] != "" {
@@ -340,28 +324,6 @@ func TestRepositoryCSVRowPadsMissingLanguages(t *testing.T) {
 		}
 	}
 }
-func TestWriteLanguageTotalsJSONCreatesMissingDirectory(t *testing.T) {
-	// Variant reports write their language totals into a directory that may not exist yet.
-	base := t.TempDir()
-	target := filepath.Join(base, "customized", "code_lines_by_language.json")
-
-	data, err := writeLanguageTotalsJSON(map[string]int{"Go": 12, testLangJava: 30}, target)
-	if err != nil {
-		t.Fatalf("writeLanguageTotalsJSON: %v", err)
-	}
-
-	var langs []LanguageData1
-	if err := json.Unmarshal(data, &langs); err != nil {
-		t.Fatalf("returned bytes are not valid JSON: %v", err)
-	}
-	// Sorted biggest-first so regenerating the same input yields the same file.
-	if len(langs) != 2 || langs[0].Language != testLangJava {
-		t.Errorf("expected Java first, got %+v", langs)
-	}
-	if _, err := os.Stat(target); err != nil {
-		t.Errorf("file should have been created: %v", err)
-	}
-}
 
 // firstCounted returns the largest language of a top-languages list that is not excluded.
 func firstCounted(langs []LanguageShare) string {
@@ -371,4 +333,11 @@ func firstCounted(langs []LanguageShare) string {
 		}
 	}
 	return ""
+}
+
+func TestRankedLanguagesAreLargestFirstThenByName(t *testing.T) {
+	got := rankedLanguages(map[string]int{"Go": 12, testLangJava: 30, "C": 12})
+	if len(got) != 3 || got[0].Language != testLangJava || got[1].Language != "C" || got[2].Language != "Go" {
+		t.Errorf("got %+v, want Java, C, Go", got)
+	}
 }
